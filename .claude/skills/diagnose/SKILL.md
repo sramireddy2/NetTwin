@@ -37,8 +37,9 @@ Merge the findings into exactly one RootCause: {node, layer, component, summary}
 - When two ends disagree, the faulty end is the one that departs from the design in the
   topology summary or from its own other interfaces.
 - component is one of the dotted tags the investigators use: ospf.area, ospf.timers,
-  ospf.passive, ospf.mtu, ospf.default_information, link.mtu, interface.shutdown,
-  ip.address, ip.prefixlen, static.route, bgp.network, bgp.remote_as, bgp.route_map,
+  ospf.passive, ospf.mtu, ospf.default_information, ospf.network_type, ospf.authentication,
+  ospf.area_type, ospf.cost, link.mtu, interface.shutdown, ip.address, ip.prefixlen,
+  static.route, bgp.network, bgp.remote_as, bgp.maximum_prefix, bgp.route_map,
   bgp.prefix_list, vlan.access, vlan.trunk, vlan.subinterface, nft.rule_order, nft.nat,
   nft.filter.
 - If the evidence is contradictory, launch one investigator again with the specific

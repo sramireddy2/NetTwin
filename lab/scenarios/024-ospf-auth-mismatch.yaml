@@ -1,0 +1,30 @@
+id: 024-ospf-auth-mismatch
+title: OSPF authentication enabled on one end of the r1 to r4 core link
+tier: A
+layer: L3
+symptom: >
+  NOC ticket: the edge router r4 lost its OSPF neighbour toward r1 after a security
+  hardening change in the core. The link itself is up and pings in both directions, and
+  no interface, area or timer was touched. Internet traffic from the site now depends on
+  the r2 to r4 link alone.
+inject:
+  r1:
+    - kind: frr_lines
+      lines:
+        - interface eth3
+        - " ip ospf authentication message-digest"
+        - " ip ospf message-digest-key 1 md5 core-rotate-24"
+ground_truth:
+  node: r1
+  layer: L3
+  component: ospf.authentication
+  summary: r1 eth3 requires MD5 authentication while r4 eth1 sends none, so each side discards the other's hellos
+expected_fix:
+  r1:
+    - kind: frr_lines
+      lines:
+        - interface eth3
+        - " no ip ospf authentication"
+        - " no ip ospf message-digest-key 1"
+expected_failed_rules: [ospf-r1-eth3, ospf-r4-eth1]
+probe: {node: r4, cmd: show ip ospf neighbor eth1, absent: "Full"}

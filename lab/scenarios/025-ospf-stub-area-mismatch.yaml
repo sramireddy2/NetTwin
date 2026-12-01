@@ -1,0 +1,39 @@
+id: 025-ospf-stub-area-mismatch
+title: Access router declares its area a stub, both area border routers disagree
+tier: A
+layer: L3
+symptom: >
+  NOC ticket: the whole access layer is off the network. Users on VLAN 10 and guests on
+  VLAN 20 reach their gateway and nothing beyond it. r3 has no OSPF neighbours although
+  both uplinks are up and ping. The last change on r3 was "an optimisation to shrink its
+  routing table".
+inject:
+  r3:
+    - kind: frr_lines
+      lines:
+        - router ospf
+        - " area 0.0.0.1 stub"
+ground_truth:
+  node: r3
+  layer: L3
+  component: ospf.area_type
+  summary: r3 treats area 1 as a stub while r1 and r2 treat it as a normal area, so the hello option bits differ and neither adjacency forms
+expected_fix:
+  r3:
+    - kind: frr_lines
+      lines:
+        - router ospf
+        - " no area 0.0.0.1 stub"
+expected_failed_rules:
+  - ospf-r1-eth2
+  - ospf-r2-eth2
+  - ospf-r3-eth1
+  - ospf-r3-eth2
+  - corp-to-srv
+  - corp-to-srv-mtu
+  - corp-to-srv-web
+  - corp-to-inet
+  - guest-to-inet
+  - r3-srv-via-r2
+  - r2-corp-via-r3
+probe: {node: r3, cmd: show ip ospf neighbor, absent: "Full"}

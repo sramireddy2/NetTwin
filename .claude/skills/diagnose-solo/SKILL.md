@@ -40,9 +40,11 @@ truncated when long, and compare both ends of a link before blaming it.
 Exactly one RootCause: {node, layer, component, summary}. When two ends disagree, the faulty
 end is the one that departs from the design or from its own other interfaces. component is a
 dotted tag: ospf.area, ospf.timers, ospf.passive, ospf.mtu, ospf.default_information,
-link.mtu, interface.shutdown, ip.address, ip.prefixlen, static.route, bgp.network,
-bgp.remote_as, bgp.route_map, bgp.prefix_list, vlan.access, vlan.trunk, vlan.subinterface,
-nft.rule_order, nft.nat, nft.filter; coin one in the same style only if nothing fits.
+ospf.network_type, ospf.authentication, ospf.area_type, ospf.cost, link.mtu,
+interface.shutdown, ip.address, ip.prefixlen, static.route, bgp.network, bgp.remote_as,
+bgp.maximum_prefix, bgp.route_map, bgp.prefix_list, vlan.access, vlan.trunk,
+vlan.subinterface, nft.rule_order, nft.nat, nft.filter; coin one in the same style only if
+nothing fits.
 
 ## 4. Change
 Apply the smallest change that restores the design with `apply_config`: one node, typed

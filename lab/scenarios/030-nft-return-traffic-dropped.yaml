@@ -1,0 +1,30 @@
+id: 030-nft-return-traffic-dropped
+title: Inbound deny for the corporate VLAN also drops the replies to its own traffic
+tier: C
+layer: policy
+symptom: >
+  NOC ticket: corporate users on VLAN 10 lost the file server and the internet right
+  after a change "to stop unsolicited connections into the corporate VLAN". They still
+  reach their gateway. The server team sees their requests arrive at 10.0.40.10 and
+  answers leave the server. Routing looks normal on every router.
+inject:
+  r3:
+    - kind: nft_rule
+      action: add
+      table: fw
+      chain: forward
+      rule: ip daddr 10.0.10.0/24 drop
+ground_truth:
+  node: r3
+  layer: policy
+  component: nft.filter
+  summary: a rule appended to r3's forward chain drops everything addressed to 10.0.10.0/24, with no exception for established connections, so replies to corporate hosts never get back
+expected_fix:
+  r3:
+    - kind: nft_rule
+      action: delete
+      table: fw
+      chain: forward
+      rule: ip daddr 10.0.10.0/24 drop
+expected_failed_rules: [corp-to-srv, corp-to-srv-mtu, corp-to-srv-web, corp-to-inet]
+probe: {node: h10, cmd: ping -c 1 -W 1 10.0.40.10, expect: fail}

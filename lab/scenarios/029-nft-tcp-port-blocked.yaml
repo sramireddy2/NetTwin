@@ -1,0 +1,30 @@
+id: 029-nft-tcp-port-blocked
+title: Web port to the file server dropped on the VLAN gateway while ping still works
+tier: C
+layer: policy
+symptom: >
+  NOC ticket: corporate users on VLAN 10 say the file server's web interface at
+  10.0.40.10 port 80 times out. The helpdesk closed the first ticket because the server
+  answers ping from the same desks. The server team says the service is running and
+  reachable from the server subnet.
+inject:
+  r3:
+    - kind: nft_rule
+      action: insert
+      table: fw
+      chain: forward
+      rule: ip daddr 10.0.40.10 tcp dport 80 drop
+ground_truth:
+  node: r3
+  layer: policy
+  component: nft.rule_order
+  summary: a drop for TCP port 80 to the file server was inserted at the top of r3's forward chain, above the rule that accepts corporate traffic to the server, so ICMP passes and the web port does not
+expected_fix:
+  r3:
+    - kind: nft_rule
+      action: delete
+      table: fw
+      chain: forward
+      rule: ip daddr 10.0.40.10 tcp dport 80 drop
+expected_failed_rules: [corp-to-srv-web]
+probe: {node: h10, cmd: nc -z -w 2 10.0.40.10 80, expect: fail}

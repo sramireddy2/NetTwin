@@ -9,6 +9,7 @@ from nettwin_core.policy import (
     NoSpofRule,
     Policy,
     ReachRule,
+    RouteViaRule,
     load_policy,
     policy_sha256,
 )
@@ -50,6 +51,15 @@ def test_policy_rejects_unknown_target_and_duplicate_ids() -> None:
             targets=targets,
             rules=[{"kind": "reach", "id": "a", "src": "h1", "dst": "h1", "proto": "tcp"}],
         )
+
+
+def test_route_via_rule_normalises_and_rejects_bad_addresses() -> None:
+    rule = RouteViaRule(kind="route_via", id="p", node="r3", prefix="10.0.40.0/24", via="10.0.23.2")
+    assert (rule.prefix, rule.via) == ("10.0.40.0/24", "10.0.23.2")
+    with pytest.raises(ValidationError):
+        RouteViaRule(kind="route_via", id="p", node="r3", prefix="10.0.40.1/24", via="10.0.23.2")
+    with pytest.raises(ValidationError):
+        RouteViaRule(kind="route_via", id="p", node="r3", prefix="10.0.40.0/24", via="eth2")
 
 
 def test_policy_sha256_is_stable(fixtures: Path) -> None:

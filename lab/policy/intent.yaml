@@ -12,6 +12,7 @@ rules:
   # Reachability intent
   - {kind: reach,    id: corp-to-srv,     src: h10,  dst: srv}
   - {kind: path_mtu, id: corp-to-srv-mtu, src: h10,  dst: srv, min_mtu: 1500}
+  - {kind: reach,    id: corp-to-srv-web, src: h10,  dst: srv, proto: tcp, port: 80}
   - {kind: reach,    id: corp-to-inet,    src: h10,  dst: inet}
   - {kind: reach,    id: guest-to-inet,   src: h20,  dst: inet}
   - {kind: reach,    id: guest-no-srv,    src: h20,  dst: srv,  expect: deny}
@@ -30,6 +31,11 @@ rules:
   - {kind: ospf_full, id: ospf-r4-eth1, node: r4, iface: eth1}
   - {kind: ospf_full, id: ospf-r4-eth2, node: r4, iface: eth2}
   - {kind: bgp_established, id: ebgp-r4-isp, node: r4, peer: 203.0.113.2}
+
+  # Path intent: the access layer and the server subnet use the direct r3-r2 link, in both
+  # directions. A reachability probe cannot tell this from the long way round through r1.
+  - {kind: route_via, id: r3-srv-via-r2,  node: r3, prefix: 10.0.40.0/24, via: 10.0.23.2}
+  - {kind: route_via, id: r2-corp-via-r3, node: r2, prefix: 10.0.10.0/24, via: 10.0.23.1}
 
   # Policy intent
   - {kind: no_route_leak, id: no-guest-leak, node: isp, prefixes: ["10.0.20.0/24"]}

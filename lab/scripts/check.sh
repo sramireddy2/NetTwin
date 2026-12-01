@@ -28,6 +28,7 @@ BIGPING=(ping -c 2 -W 1 -M do -s 1472)
 
 expect corp-to-srv      ok      h10  "${PING[@]}" 10.0.40.10
 expect corp-to-srv-mtu  ok      h10  "${BIGPING[@]}" 10.0.40.10
+expect corp-to-srv-web  ok      h10  nc -z -w 2 10.0.40.10 80
 expect corp-to-inet     ok      h10  "${PING[@]}" 198.51.100.10
 expect guest-to-inet    ok      h20  "${PING[@]}" 198.51.100.10
 expect guest-no-srv     blocked h20  "${PING[@]}" 10.0.40.10

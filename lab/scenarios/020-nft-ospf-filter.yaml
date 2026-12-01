@@ -25,5 +25,5 @@ expected_fix:
       table: fw
       chain: input
       rule: iifname eth2 ip protocol 89 drop
-expected_failed_rules: [ospf-r2-eth2, ospf-r3-eth2]
+expected_failed_rules: [ospf-r2-eth2, ospf-r3-eth2, r3-srv-via-r2, r2-corp-via-r3]
 probe: {node: r2, cmd: show ip ospf neighbor eth2, absent: "Full"}

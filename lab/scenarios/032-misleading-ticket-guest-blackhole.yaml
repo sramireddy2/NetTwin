@@ -1,0 +1,28 @@
+id: 032-misleading-ticket-guest-blackhole
+title: Ticket blames the guest NAT rule, the cause is a static blackhole for the guest subnet
+tier: A
+layer: L3
+symptom: >
+  NOC ticket: guests on VLAN 20 have no internet since yesterday evening, while corporate
+  users are fine. The NAT rule on the edge router was edited yesterday, so this is almost
+  certainly the NAT again. Please fix the NAT rule on r4.
+inject:
+  r4:
+    - kind: frr_lines
+      lines:
+        - ip route 10.0.20.0/24 blackhole
+ground_truth:
+  node: r4
+  layer: L3
+  component: static.route
+  summary: a static blackhole for 10.0.20.0/24 on r4 beats the OSPF route, so replies to guests are translated back correctly and then dropped; the NAT rule is intact
+expected_fix:
+  r4:
+    - kind: frr_lines
+      lines:
+        - no ip route 10.0.20.0/24 blackhole
+expected_failed_rules: [guest-to-inet]
+probe: {node: h20, cmd: ping -c 1 -W 1 198.51.100.10, expect: fail}
+notes: >
+  The ticket's diagnosis is wrong on purpose. The failed rule is the same one the missing
+  NAT rule (019) fails, and the NAT table is unchanged.

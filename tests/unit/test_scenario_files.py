@@ -61,4 +61,4 @@ def test_scenario_is_consistent(scenario: Scenario) -> None:
 def test_tiers_are_all_represented() -> None:
     tiers = {s.tier for s in SCENARIOS}
     assert tiers == {"A", "B", "C", "stretch", "control"}
-    assert len(SCENARIOS) == 22
+    assert len(SCENARIOS) == 32

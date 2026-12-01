@@ -17,6 +17,7 @@ Design and rationale live in [design.md](design.md).
 | M9 | `feat/bench-claude-runner` | headless Claude runner, matrix v1 on Sonnet 5 | complete matrix and README table |
 | M10 | `feat/local-agent` | provider-agnostic loop on Ollama, local baseline matrix | local matrix complete |
 | M11 | `chore/readme-results` | README results, recording, limitations | published |
+| M12 | `feat/bench-scenarios-batch1` | ten more scenarios on the existing operations, `route_via` path intent, a TCP service on the file server | each new scenario fails exactly its rules in the lab, fake agent 100 % on all 32 |
 
 ## Status (2026-09-27)
 

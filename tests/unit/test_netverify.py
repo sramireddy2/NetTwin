@@ -15,6 +15,7 @@ from nettwin_core.settings import Settings
 from netverify.app import NetVerify, diff_snapshots
 from netverify.attest import issue, load_or_create_key, verify
 from netverify.executor import ReadOnlyExecutor, ReadOnlyViolation
+from netverify.rules import selected_next_hops
 
 LAB = Path(__file__).resolve().parents[2] / "lab"
 
@@ -26,9 +27,12 @@ def make_fake(
     blocked: set[tuple[str, str]] = frozenset(),
     leaked: dict[str, list[str]] | None = None,
     big_dropped: set[tuple[str, str]] = frozenset(),
+    next_hops: dict[tuple[str, str], list[str]] | None = None,
 ) -> FakeExecutor:
     """Golden twin unless told otherwise. Guest->srv and inet->guest are always blocked."""
     always_blocked = {("h20", "10.0.40.10"), ("inet", "10.0.20.10")}
+    hops = {("r3", "10.0.40.0/24"): ["10.0.23.2"], ("r2", "10.0.10.0/24"): ["10.0.23.1"]}
+    hops.update(next_hops or {})
 
     def fail(node: str, argv: Sequence[str]) -> ExecResult:
         return ExecResult(node, tuple(argv), 1, "", "100% packet loss", 0)
@@ -50,6 +54,14 @@ def make_fake(
                 prefix = cmd.split()[3]
                 found = (leaked or {}).get(prefix, [])
                 return json.dumps({p: [] for p in found}) if found else "{}"
+            if cmd.startswith("show ip route ") and cmd.endswith(" json"):
+                prefix = cmd.split()[3]
+                entry = {
+                    "prefix": prefix,
+                    "selected": True,
+                    "nexthops": [{"ip": ip, "active": True} for ip in hops.get((node, prefix), [])],
+                }
+                return json.dumps({prefix: [entry]})
             if cmd == "show running-config":
                 return f"hostname {node}\nend\n"
             return ""
@@ -129,6 +141,7 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
         "ospf_full",
         "bgp_established",
         "no_route_leak",
+        "route_via",
         "no_spof",
     }
 
@@ -141,6 +154,8 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
         ({"blocked": {("h10", "10.0.40.10")}}, {"corp-to-srv", "corp-to-srv-mtu"}),
         ({"big_dropped": {("h10", "10.0.40.10")}}, {"corp-to-srv-mtu"}),
         ({"leaked": {"10.0.20.0/24": ["10.0.20.0/24"]}}, {"no-guest-leak"}),
+        ({"next_hops": {("r3", "10.0.40.0/24"): ["10.0.13.1"]}}, {"r3-srv-via-r2"}),
+        ({"next_hops": {("r2", "10.0.10.0/24"): []}}, {"r2-corp-via-r3"}),
     ],
 )
 async def test_intent_check_reports_exactly_the_broken_rules(
@@ -151,6 +166,29 @@ async def test_intent_check_reports_exactly_the_broken_rules(
     failed = set(report.failed_rules) - {"converged"}
     assert failed == expected
     assert report.attestation is None
+
+
+async def test_selected_next_hops_reads_only_the_selected_active_route() -> None:
+    table = {
+        "10.0.40.0/24": [
+            {"selected": False, "nexthops": [{"ip": "192.0.2.1", "active": True}]},
+            {
+                "selected": True,
+                "nexthops": [
+                    {"ip": "10.0.23.2", "active": True},
+                    {"ip": "10.0.13.1", "active": False},
+                    {"blackhole": True, "active": True},
+                ],
+            },
+        ]
+    }
+    fake = FakeExecutor()
+    fake.script("r3", ["vtysh", "-c", "show ip route 10.0.40.0/24 json"], json.dumps(table))
+    fake.script("r3", ["vtysh", "-c", "show ip route 10.9.9.0/24 json"], "{}")
+    fake.script("r3", ["vtysh", "-c", "show ip route 10.8.8.0/24 json"], "% not json")
+    assert await selected_next_hops(fake, "r3", "10.0.40.0/24") == ["10.0.23.2"]
+    assert await selected_next_hops(fake, "r3", "10.9.9.0/24") == []
+    assert await selected_next_hops(fake, "r3", "10.8.8.0/24") == []
 
 
 async def test_wait_converged_reports_missing_and_stability(tmp_path: Path) -> None:
