@@ -95,8 +95,8 @@ def build_server(app: NetVerify) -> MCPServer:
         name="intent_check",
         description=(
             "Wait for convergence, capture a snapshot, then evaluate every intent rule "
-            "(reach, path_mtu, ospf_full, bgp_established, no_route_leak, no_spof) against "
-            "the live twin. Returns pass/fail per rule with evidence and, when everything "
+            "(reach, path_mtu, ospf_full, bgp_established, no_route_leak, route_via, no_spof) "
+            "against the live twin. Returns pass/fail per rule with evidence and, when everything "
             "passes, a signed attestation bound to the snapshot id."
         ),
         annotations=ToolAnnotations(read_only_hint=True),

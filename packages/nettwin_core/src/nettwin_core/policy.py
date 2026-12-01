@@ -90,6 +90,30 @@ class NoRouteLeakRule(BaseModel):
         return [str(ipaddress.ip_network(p, strict=True)) for p in value]
 
 
+class RouteViaRule(BaseModel):
+    """`node`'s selected route to `prefix` must use `via` as one of its next hops.
+
+    Reachability rules cannot see a path that works but is the wrong one: traffic pushed
+    onto the long way round, or a link that is up and unused. This rule states the path.
+    """
+
+    kind: Literal["route_via"]
+    id: str
+    node: str
+    prefix: str
+    via: str
+
+    @field_validator("prefix")
+    @classmethod
+    def _validate_prefix(cls, value: str) -> str:
+        return str(ipaddress.ip_network(value, strict=True))
+
+    @field_validator("via")
+    @classmethod
+    def _validate_via(cls, value: str) -> str:
+        return str(ipaddress.ip_address(value))
+
+
 class NoSpofRule(BaseModel):
     """No single link failure may partition the given set of nodes."""
 
@@ -99,7 +123,13 @@ class NoSpofRule(BaseModel):
 
 
 Rule = Annotated[
-    ReachRule | PathMtuRule | OspfFullRule | BgpEstablishedRule | NoRouteLeakRule | NoSpofRule,
+    ReachRule
+    | PathMtuRule
+    | OspfFullRule
+    | BgpEstablishedRule
+    | NoRouteLeakRule
+    | RouteViaRule
+    | NoSpofRule,
     Field(discriminator="kind"),
 ]
 

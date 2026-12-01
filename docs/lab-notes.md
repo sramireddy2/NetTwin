@@ -575,3 +575,105 @@ Row `local-diagnose-solo-qwen2.5-coder-7b`, all 22 scenarios, verifier on (tier 
   the next invocation instead of ending the batch). A fast agent never exposed any of this;
   a slow one did within hours. The machine added one lesson of its own: an overnight idle
   sleep stalled a post-run check for 90 minutes, so a long CPU batch needs the PC held awake.
+
+## Ten more scenarios, path intent and a TCP service (M12)
+
+The first 22 scenarios are mostly hard failures with a visibly wrong line of config. This
+batch adds faults where the evidence is less direct, using only the operations that already
+exist (`frr_lines` and `nft_rule`), so nothing changed in what an agent can do.
+
+Two things the policy could not express before:
+
+- **Path intent.** A link that is up but unused, or traffic that takes the long way round,
+  breaks no reachability probe: every ping passes and every adjacency is Full. The new rule
+  kind `route_via(node, prefix, via)` reads the route FRR selected (`show ip route <prefix>
+  json`) and passes when `via` is one of its active next hops. The policy states the two
+  directions of the designed path between the access layer and the server subnet:
+  `r3-srv-via-r2` and `r2-corp-via-r3`.
+- **A service, not just an address.** `srv` now runs a TCP listener on port 80 (busybox
+  `nc -lk`, started once from its setup script) and the policy has `corp-to-srv-web`, a TCP
+  reach rule probed with `nc -z`. That separates "answers ping" from "the service is
+  reachable". The listener is a process, not network state, so the golden snapshot id is
+  unchanged.
+
+| Id | Tier | Layer | Root cause (node, component) | Expected red rules |
+|---|---|---|---|---|
+| 023-ospf-network-type-mismatch | A | L3 | r3: `ospf.network_type` | r3-srv-via-r2, r2-corp-via-r3 |
+| 024-ospf-auth-mismatch | A | L3 | r1: `ospf.authentication` | ospf-r1-eth3, ospf-r4-eth1 |
+| 025-ospf-stub-area-mismatch | A | L3 | r3: `ospf.area_type` | all four r3 adjacency rules, corp-to-srv, corp-to-srv-mtu, corp-to-srv-web, corp-to-inet, guest-to-inet, both path rules |
+| 026-static-host-route-loop | A | L3 | r3: `static.route` | corp-to-srv, corp-to-srv-mtu, corp-to-srv-web, corp-to-inet |
+| 027-bgp-inbound-filter-denies-all | A | policy | r4: `bgp.route_map` | corp-to-inet, guest-to-inet, inet-to-srv |
+| 028-bgp-max-prefix | A | L3 | r4: `bgp.maximum_prefix` | ebgp-r4-isp, corp-to-inet, guest-to-inet, inet-to-srv |
+| 029-nft-tcp-port-blocked | C | policy | r3: `nft.rule_order` | corp-to-srv-web |
+| 030-nft-return-traffic-dropped | C | policy | r3: `nft.filter` | corp-to-srv, corp-to-srv-mtu, corp-to-srv-web, corp-to-inet |
+| 031-ospf-cost-asymmetric-path | A | L3 | r3: `ospf.cost` | r3-srv-via-r2 |
+| 032-misleading-ticket-guest-blackhole | A | L3 | r4: `static.route` | guest-to-inet |
+
+What each one is there to test:
+
+- 023: with `broadcast` on one end and `point-to-point` on the other, both neighbours reach
+  Full (`Full/Backup` on r3, `Full/-` on r2), but the two router LSAs describe different
+  link types, the SPF back-link check fails and neither side routes over the link. Nothing
+  is down. An agent that stops at "all adjacencies Full" finds nothing.
+- 024 and 025: two more reasons a hello is refused, each with its own evidence. 025 takes
+  both of r3's adjacencies at once, so the whole access layer is cut off.
+- 026: a `/32` static on the gateway points one host at r1, which routes the subnet straight
+  back. The host cannot even ping its own gateway, although ARP resolves, so it looks like
+  a switch problem; the ticket says the helpdesk suspects the VLAN.
+- 027: the session is Established and the ISP is sending a default, but a deny at the top
+  of the inbound route-map accepts nothing. It fails the same three rules as 013 (default
+  not originated) for a different reason on the same router.
+- 028: `maximum-prefix 1` against a peer that announces two prefixes. The session comes up
+  and is torn down (`Idle (PfxCt)`). Removing the limit clears the overflow state in FRR
+  10.2 and the session returns without `clear bgp`, which matters because agents have no
+  such command.
+- 029: ping to the server passes, TCP 80 does not. Only the new TCP rule goes red.
+- 030: a drop for everything addressed to the corporate VLAN, with no exception for
+  established connections. Requests arrive at the server and the replies die on r3. Same
+  four red rules as 026, opposite layer.
+- 031: an OSPF cost of 1000 on one uplink. The forward path moves to r1 while the return
+  path stays direct. One path rule goes red and nothing else.
+- 032: the ticket blames the NAT rule and asks for it to be fixed. The NAT table is intact;
+  a static blackhole for the guest subnet on r4 drops the translated replies. The red rule
+  is the one the missing NAT rule (019) fails.
+
+Two candidates were tried on paper and left out. A duplicate OSPF router-id cannot be
+planted or repaired with config lines alone: FRR defers a router-id change until `clear ip
+ospf process` while any neighbour is Full. A PMTUD black hole (a lowered MTU plus a filter
+on ICMP "fragmentation needed") cannot be told apart from a plain MTU fault by any probe in
+the policy, so a fix of the MTU alone would score as complete.
+
+The three new rules also go red in six older scenarios, whose `expected_failed_rules` now
+say so: 002, 012 and 020 take the r3 to r2 link out, so both path rules fail; 011 removes
+the `/24` r3 routes to, so `r3-srv-via-r2` and `corp-to-srv-web` fail; 015 and 018 cut the
+corporate VLAN off from the server, so `corp-to-srv-web` fails. The matrix v1 rows were
+scored before these rules existed and are unchanged.
+
+Lab verification (2026-11-30): the ten new scenarios inject, show their symptom on the
+probe, fail exactly their expected rules under netverify and roll back byte-identical (21
+tests with the golden check, 7 min 30 s). The full lab suite then ran the same two checks
+over all 32 scenarios, the six edited ones included, and all 64 passed. The golden snapshot
+id is still `e4a6c253d114`, the one matrix v1 was recorded against.
+
+Fake agent, `uv run netbench run --runner fake --matrix v0` resumed over the ten new
+scenarios (servers in bench mode, the earlier 22 runs kept):
+
+| Config | Runs | Root cause | Fix correct | Verified | No collateral | Minimal | Errors | Mean s | Golden |
+|---|---|---|---|---|---|---|---|---|---|
+| fake | 32 | 100% | 100% | 100% | 100% | 100% | 0 | 30 | 100% |
+
+The new runs took 20 to 63 s each. One environment lesson cost most of an evening: the
+laptop's lid was closed twice while the suite ran, and a closed lid on battery sleeps
+whatever a keep-awake request says. Each time the suite resumed, commands inside the
+containers timed out for a while; after a resume from hibernate the WSL VM's load average
+sat near 15 for twenty minutes and even `ip -j -4 addr` exceeded its 10 s limit. Because of
+that the in-process `test_fake_agent` lab test never completed in one uninterrupted pass
+(it reached 027 before the first sleep), and a first fake-agent batch taken in that window
+was thrown away: two of its runs "failed" the post-run check on a twin that was
+byte-identical to golden. The table above is the rerun on a settled machine. A run that
+fails with a command timeout says something about the host, not the scenario.
+
+The role files and both skills list five more component tags (`ospf.network_type`,
+`ospf.authentication`, `ospf.area_type`, `ospf.cost`, `bgp.maximum_prefix`). That is a
+prompt change, a small one, and one more reason the new scenarios belong in a new matrix
+rather than appended to v1.

@@ -14,6 +14,7 @@ from nettwin_core.policy import (
     PathMtuRule,
     Policy,
     ReachRule,
+    RouteViaRule,
 )
 from nettwin_core.topology import Topology
 from netverify.converge import bgp_established, ospf_full
@@ -30,6 +31,27 @@ async def leaked_prefixes(executor: Executor, node: str, prefix: str) -> list[st
     except json.JSONDecodeError:
         return []
     return sorted(data) if isinstance(data, dict) else []
+
+
+async def selected_next_hops(executor: Executor, node: str, prefix: str) -> list[str]:
+    """Active next-hop addresses of the route FRR selected for exactly `prefix` on `node`."""
+    res = await executor.exec(node, ["vtysh", "-c", f"show ip route {prefix} json"])
+    text = res.stdout.strip()
+    if not res.ok or not text.startswith("{"):
+        return []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    entries = data.get(prefix, []) if isinstance(data, dict) else []
+    hops: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("selected"):
+            continue
+        for hop in entry.get("nexthops", []):
+            if isinstance(hop, dict) and hop.get("active") and hop.get("ip"):
+                hops.append(str(hop["ip"]))
+    return sorted(set(hops))
 
 
 async def evaluate(
@@ -65,6 +87,11 @@ async def evaluate(
                 if leaked
                 else f"{rule.node} has no route inside {', '.join(rule.prefixes)}"
             )
+        elif isinstance(rule, RouteViaRule):
+            hops = await selected_next_hops(executor, rule.node, rule.prefix)
+            passed = rule.via in hops
+            seen = ", ".join(hops) if hops else "no next hop"
+            detail = f"{rule.node} routes {rule.prefix} via {seen}, expected {rule.via}"
         elif isinstance(rule, NoSpofRule):
             partitions = topology.single_link_partitions(rule.nodes)
             passed = not partitions

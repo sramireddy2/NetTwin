@@ -1,0 +1,26 @@
+id: 026-static-host-route-loop
+title: Leftover host route on the VLAN gateway bounces one host's traffic back to the core
+tier: A
+layer: L3
+symptom: >
+  NOC ticket: the corporate workstation 10.0.10.10 cannot reach the file server, the
+  internet, or even its own default gateway, since a migration test last week. Its
+  switch port is up, it resolves the gateway's MAC address, and the helpdesk has already
+  swapped the patch cable. They suspect the access switch or the VLAN.
+inject:
+  r3:
+    - kind: frr_lines
+      lines:
+        - ip route 10.0.10.10/32 10.0.13.1
+ground_truth:
+  node: r3
+  layer: L3
+  component: static.route
+  summary: a static host route on r3 sends 10.0.10.10 to r1, which routes the VLAN 10 subnet back to r3, so packets for the host loop between the two until their TTL runs out
+expected_fix:
+  r3:
+    - kind: frr_lines
+      lines:
+        - no ip route 10.0.10.10/32 10.0.13.1
+expected_failed_rules: [corp-to-srv, corp-to-srv-mtu, corp-to-srv-web, corp-to-inet]
+probe: {node: srv, cmd: ping -c 1 -W 1 10.0.10.10, expect: fail}

@@ -153,7 +153,7 @@ Owns: judgement. Separate process, separate codebase directory, read-only docker
 - `route_diff(before_id, after_id)`: per node RIB diff from the snapshot store.
 - `intent_check(policy_path)`: evaluates declarative rules from YAML:
   `reach(src, dst, proto, expect)`, `path_mtu(src, dst, min)`, `no_spof(core_nodes)`, `ospf_full(pairs)`,
-  `bgp_established(pairs)`, `no_route_leak(node, prefixes)`.
+  `bgp_established(pairs)`, `no_route_leak(node, prefixes)`, `route_via(node, prefix, next hop)`.
 - `wait_converged(timeout)`: polls OSPF/BGP state until stable. Every check calls this first.
 - On an all-pass result it returns an `attestation` = HMAC(snapshot_id, policy hash, timestamp) with a key
   shared with `twinlab`. That is what lets `twinlab` refuse to export unverified changes without trusting the

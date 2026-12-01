@@ -33,7 +33,7 @@ This is a real run, recorded from the terminal; only the long pauses, where the 
 ## How it works
 
 1. **A copy of the network.** [containerlab](https://containerlab.dev) starts ten containers inside WSL2: four routers and an ISP router running [FRRouting](https://frrouting.org) for OSPF and BGP, with nftables for NAT and filtering, a Linux-bridge switch carrying the corporate and guest VLANs, and Alpine hosts for users, a server and "the internet".
-2. **A planted fault.** The benchmark breaks the network on purpose, one of 22 scenarios, through an admin route the agents can't see or call.
+2. **A planted fault.** The benchmark breaks the network on purpose, one of 32 scenarios, through an admin route the agents can't see or call.
 3. **An agent team.** [Claude Code](https://github.com/anthropics/claude-code) subagents take the ticket: an incident commander, three investigators (layer 2, layer 3 and policy) working in parallel, and a change agent. They can only act through two [MCP](https://modelcontextprotocol.io) servers, and every change is a typed, validated operation with a snapshot before and after. There is no shell.
 4. **A verifier, then a person.** The verifier starts with a fresh context and sees only the before and after snapshots, the intent policy and the ticket. If every rule passes, the result is signed, and exporting the change still needs an operator's approval.
 
@@ -96,12 +96,12 @@ flowchart TB
 | **The twin** | containerlab 0.79 on Docker in WSL2, FRRouting 10.2 (OSPF, BGP), nftables (NAT and filters), Linux bridge VLANs, Alpine Linux hosts |
 | **The safety boundary** | Two MCP servers written in Python. `twinlab` runs show commands, typed config changes, snapshots, rollback and the export gate; `netverify` checks reachability, route diffs and the intent policy, and signs what passes. It has no write tools at all. |
 | **The agents** | Claude Code subagents and skills (`/diagnose` for the team, `/diagnose-solo` for one agent), run interactively or headless with `claude -p`, plus an Ollama runner that drives local models through the same tools and role files |
-| **The benchmark** | NetBench: 22 planted faults (OSPF, BGP, MTU, addressing, VLANs, nftables rule order, NAT, a host firewall, two faults at once, and a no-fault control), scored from the twin's state after each run |
+| **The benchmark** | NetBench: 32 scenarios (OSPF, BGP, MTU, addressing, static routes and a routing loop, VLANs, nftables rule order, NAT, a host firewall, a blocked TCP port behind a working ping, a path that works but is the wrong one, a ticket that blames the wrong thing, two faults at once, and a no-fault control), scored from the twin's state after each run |
 | **Engineering** | Python 3.12+, a uv workspace of four packages, Pydantic, Typer, httpx, pytest, ruff and GitHub Actions |
 
 ## Results
 
-I ran every scenario once per setup, with Claude Sonnet 5 through the Claude Code CLI and with one local model through Ollama, and scored each run from the twin's actual state afterwards, never from what the agents said they did.
+I ran the first 22 scenarios once per setup, with Claude Sonnet 5 through the Claude Code CLI and with one local model through Ollama, and scored each run from the twin's actual state afterwards, never from what the agents said they did.
 
 | Setup | Found the planted cause | Fix correct | Checked by the verifier | Median time |
 |---|:---:|:---:|:---:|:---:|
@@ -119,7 +119,7 @@ What I took away from it:
 - **Trust the network, not the report.** One early batch scored 91% on root cause and looked like the best setup, but it had fixed almost nothing: a wording slip in the skill told the agent to skip the change step. Scoring from the twin caught it; a self-reported score would have missed it.
 - **A small local model isn't there yet.** With the same tools and instructions, a 7B model on a laptop CPU spent its turns reading show commands and never proposed a change, on any scenario. It never looked at a firewall rule either, even on the three firewall faults. Its only pass was the no-fault control, which doing nothing passes by design.
 
-Honest limits: one run per scenario and setup, so single-scenario differences are anecdotes and only the overall pattern is a result. "Back to the original config" is a text comparison, so an equivalent rule written in another order counts as different. Three of the 96 Claude runs stalled in the CLI and count as errors. The policy layer is nftables and FRR filters, not vendor ACL syntax. The full tables, per-scenario marks and every lesson the lab taught are in [docs/lab-notes.md](docs/lab-notes.md).
+Honest limits: scenarios 023 to 032 were added after this table and are verified in the lab but not yet run against the models, so every number above is over the first 22. One run per scenario and setup, so single-scenario differences are anecdotes and only the overall pattern is a result. "Back to the original config" is a text comparison, so an equivalent rule written in another order counts as different. Three of the 96 Claude runs stalled in the CLI and count as errors. The policy layer is nftables and FRR filters, not vendor ACL syntax. The full tables, per-scenario marks and every lesson the lab taught are in [docs/lab-notes.md](docs/lab-notes.md).
 
 ## Try it yourself
 
@@ -146,7 +146,7 @@ When the verifier passes, the export waits for you: `uv run nettwin approve <exp
 ## What's in the repo
 
 ```text
-lab/        the twin: containerlab topology, golden router configs, intent policy, 22 fault scenarios
+lab/        the twin: containerlab topology, golden router configs, intent policy, 32 fault scenarios
 packages/   nettwin_core (shared models), twinlab and netverify (the MCP servers), netbench (harness and scoring)
 .claude/    the agent roles and the /diagnose and /diagnose-solo skills
 results/    every benchmark run, one JSON line each

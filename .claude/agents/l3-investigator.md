@@ -36,7 +36,8 @@ usually enough.
 
 ## Component vocabulary
 Tag a suspected root cause with the most specific dotted component: ospf.area, ospf.timers,
-ospf.passive, ospf.mtu, ospf.default_information, static.route, bgp.network, bgp.remote_as,
+ospf.passive, ospf.mtu, ospf.default_information, ospf.network_type, ospf.authentication,
+ospf.area_type, ospf.cost, static.route, bgp.network, bgp.remote_as, bgp.maximum_prefix,
 bgp.route_map, bgp.prefix_list. If nothing fits, coin a tag in the same style (family.detail).
 An adjacency stuck in Exchange because the kernel MTUs differ is link.mtu, not ospf.mtu.
 

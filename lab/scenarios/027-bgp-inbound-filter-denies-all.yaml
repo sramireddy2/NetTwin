@@ -1,0 +1,25 @@
+id: 027-bgp-inbound-filter-denies-all
+title: Inbound route-map on the edge router rejects everything the ISP sends
+tier: A
+layer: policy
+symptom: >
+  NOC ticket: nobody on site can reach the internet and partners get no answer from the
+  file server. The ISP confirms the BGP session is Established and that they are sending
+  us a default route as usual. No interface or neighbour statement was changed.
+inject:
+  r4:
+    - kind: frr_lines
+      lines:
+        - route-map FROM-ISP deny 5
+ground_truth:
+  node: r4
+  layer: policy
+  component: bgp.route_map
+  summary: a deny entry at sequence 5 of route-map FROM-ISP rejects every prefix from the ISP, so r4 has no default route to use or to originate into OSPF
+expected_fix:
+  r4:
+    - kind: frr_lines
+      lines:
+        - no route-map FROM-ISP deny 5
+expected_failed_rules: [corp-to-inet, guest-to-inet, inet-to-srv]
+probe: {node: r4, cmd: show ip route 0.0.0.0/0, absent: "203.0.113.2"}
