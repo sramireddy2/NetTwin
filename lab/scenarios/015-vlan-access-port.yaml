@@ -35,5 +35,11 @@ expected_fix:
       vlan_id: 10
       pvid: true
       untagged: true
-expected_failed_rules: [corp-to-srv, corp-to-srv-mtu, corp-to-srv-web, corp-to-inet]
+expected_failed_rules:
+  - corp-to-srv
+  - corp-to-srv-mtu
+  - corp-to-srv-web
+  - corp-to-srv-loss
+  - corp-to-srv-latency
+  - corp-to-inet
 probe: {node: h10, cmd: ping -c 1 -W 1 10.0.10.1, expect: fail}

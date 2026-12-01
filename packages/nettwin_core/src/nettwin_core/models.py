@@ -46,7 +46,7 @@ class RootCause(BaseModel):
     component: str = Field(
         pattern=COMPONENT_PATTERN,
         description="Dotted tag such as ospf.area, ospf.mtu, bgp.network, nft.rule_order, "
-        "link.mtu, vlan.access, ip.address, static.route",
+        "link.mtu, link.loss, vlan.access, ip.address, static.route, sysctl.ip_forward",
     )
     summary: str
 
@@ -77,6 +77,8 @@ class NodeState(BaseModel):
 
     `addrs`, `links`, `routes` and `bridge_vlans` hold normalised `ip -j` / `bridge -j`
     output (volatile fields such as nhid and ifindex removed, management eth0 dropped).
+    `qdiscs` lists the interfaces that carry a netem impairment and `sysctls` the tracked
+    kernel parameters that are not at their default; both are None on an untuned node.
     """
 
     running_config: str = ""
@@ -85,6 +87,8 @@ class NodeState(BaseModel):
     routes: Any = None
     bridge_vlans: Any = None
     nft: str = ""
+    qdiscs: Any = None
+    sysctls: Any = None
 
 
 class Snapshot(BaseModel):
@@ -98,6 +102,10 @@ class Snapshot(BaseModel):
     #: Fields that are derived from the network rather than configured on it. They are stored
     #: for diffing but excluded from the id so a snapshot taken mid-convergence still matches.
     DERIVED_FIELDS: ClassVar[frozenset[str]] = frozenset({"routes"})
+    #: Fields added after snapshots were first recorded. They are left out of the id while
+    #: empty, so a twin with no impairment and default kernel parameters keeps the id it had
+    #: before these fields existed and old results stay comparable.
+    OMIT_WHEN_EMPTY: ClassVar[tuple[str, ...]] = ("qdiscs", "sysctls")
 
     @classmethod
     def compute_id(cls, nodes: dict[str, NodeState]) -> str:
@@ -105,6 +113,10 @@ class Snapshot(BaseModel):
             name: nodes[name].model_dump(mode="json", exclude=set(cls.DERIVED_FIELDS))
             for name in sorted(nodes)
         }
+        for state in payload.values():
+            for name in cls.OMIT_WHEN_EMPTY:
+                if not state.get(name):
+                    state.pop(name, None)
         blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(blob).hexdigest()
 

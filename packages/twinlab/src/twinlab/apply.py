@@ -5,10 +5,18 @@ from __future__ import annotations
 import difflib
 from collections.abc import Sequence
 
+from nettwin_core import sysctl
 from nettwin_core.executor import ExecResult, Executor
 from nettwin_core.models import NodeState
 from nettwin_core.ops import NftRule, Op, render
-from twinlab.snapshot import addresses, bridge_vlans, mtus, vlan_links
+from twinlab.snapshot import (
+    addresses,
+    bridge_vlans,
+    mtus,
+    netems,
+    sysctl_overrides,
+    vlan_links,
+)
 
 APPLY_TIMEOUT = 30.0
 NFT_LIST_TIMEOUT = 10.0
@@ -84,6 +92,18 @@ def config_diff(before: NodeState, after: NodeState, node: str) -> str:
     )
 
 
+def netem_text(spec: tuple[int, int, float] | None) -> str:
+    if spec is None:
+        return "none"
+    delay, jitter, loss = spec
+    parts = []
+    if delay:
+        parts.append(f"delay {delay}ms" + (f" +/- {jitter}ms" if jitter else ""))
+    if loss:
+        parts.append(f"loss {loss:g}%")
+    return " ".join(parts) or "none"
+
+
 def kernel_diff(before: NodeState, after: NodeState) -> list[str]:
     lines: list[str] = []
     b_mtu, a_mtu = mtus(before), mtus(after)
@@ -105,6 +125,16 @@ def kernel_diff(before: NodeState, after: NodeState) -> list[str]:
                 f"{port}: bridge vlans {sorted(b_bv.get(port, set()))} -> "
                 f"{sorted(a_bv.get(port, set()))}"
             )
+    b_netem, a_netem = netems(before), netems(after)
+    for name in sorted(set(b_netem) | set(a_netem)):
+        if b_netem.get(name) != a_netem.get(name):
+            was, now = netem_text(b_netem.get(name)), netem_text(a_netem.get(name))
+            lines.append(f"{name}: netem {was} -> {now}")
+    b_sys, a_sys = sysctl_overrides(before), sysctl_overrides(after)
+    for key in sorted(set(b_sys) | set(a_sys)):
+        if b_sys.get(key) != a_sys.get(key):
+            was, now = b_sys.get(key, sysctl.default(key)), a_sys.get(key, sysctl.default(key))
+            lines.append(f"sysctl {key}: {was} -> {now}")
     if (before.nft or "") != (after.nft or ""):
         lines.extend(
             difflib.unified_diff(

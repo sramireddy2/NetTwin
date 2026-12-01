@@ -25,5 +25,10 @@ expected_fix:
       table: fw
       chain: forward
       rule: ip daddr 10.0.40.0/24 drop
-expected_failed_rules: [corp-to-srv, corp-to-srv-mtu, corp-to-srv-web]
+expected_failed_rules:
+  - corp-to-srv
+  - corp-to-srv-mtu
+  - corp-to-srv-web
+  - corp-to-srv-loss
+  - corp-to-srv-latency
 probe: {node: h10, cmd: ping -c 1 -W 1 10.0.40.10, expect: fail}

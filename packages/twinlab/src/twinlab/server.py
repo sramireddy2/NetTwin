@@ -46,7 +46,9 @@ SHOW_DESCRIPTION = (
     "Run a read-only command on one node of the twin and return its output. FRR commands "
     "start with 'show' and run in vtysh (show ip route, show ip ospf neighbor, show bgp "
     "summary, show running-config, ...). Kernel commands are limited to ip/bridge/nft reads, "
-    "sysctl net.ipv4.*, ping (-c required, max 5), traceroute and nc -z. Prefer filtered "
+    "tc qdisc show (netem delay and loss, drop counters with -s), sysctl net.ipv4.*, ping (-c "
+    "required; up to 10 s of packets, e.g. -c 50 -i 0.2 -q to measure loss), traceroute and "
+    "nc -z. Prefer filtered "
     "forms such as 'show ip route 10.0.40.0/24' to keep output short. Examples: "
     + "; ".join(EXAMPLES)
 )
@@ -58,7 +60,11 @@ APPLY_DESCRIPTION = (
     "before setting a different area), set_mtu {iface, mtu}, set_addr {iface, address "
     "with prefix length, replace}, add_vlan {parent, vlan_id, name?}, del_vlan {name}, "
     "bridge_vlan {action add|del, dev, vlan_id, pvid, untagged}, nft_rule {action "
-    "add|insert|delete|flush_chain, family, table, chain, rule?, handle?, index?}. The server "
+    "add|insert|delete|flush_chain, family, table, chain, rule?, handle?, index?}, netem "
+    "{iface, action set|clear, delay_ms, jitter_ms, loss_pct} (delay and loss on what an "
+    "interface sends; clear removes it), set_sysctl {key, value} (net.ipv4.ip_forward, "
+    "net.ipv4.ip_default_ttl, net.ipv4.icmp_echo_ignore_all, "
+    "net.ipv4.conf.<iface>.forwarding). The server "
     "snapshots before and after, rolls back automatically if any op fails, and returns the "
     "change id plus the running-config and kernel diff it produced."
 )

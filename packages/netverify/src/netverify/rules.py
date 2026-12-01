@@ -8,6 +8,8 @@ from nettwin_core.executor import Executor
 from nettwin_core.models import RuleResult
 from nettwin_core.policy import (
     BgpEstablishedRule,
+    LatencyRule,
+    LossRule,
     NoRouteLeakRule,
     NoSpofRule,
     OspfFullRule,
@@ -18,7 +20,7 @@ from nettwin_core.policy import (
 )
 from nettwin_core.topology import Topology
 from netverify.converge import bgp_established, ospf_full
-from netverify.probes import ProbeResult
+from netverify.probes import PingStats, ProbeResult, ping_stats
 
 
 async def leaked_prefixes(executor: Executor, node: str, prefix: str) -> list[str]:
@@ -59,6 +61,14 @@ async def evaluate(
 ) -> list[RuleResult]:
     by_id = {p.rule_id: p for p in probes}
     results: list[RuleResult] = []
+    measured: dict[tuple[str, str], PingStats] = {}
+
+    async def quality(src: str, dst: str) -> PingStats:
+        # A loss rule and a latency rule for the same pair share one burst of pings.
+        if (src, dst) not in measured:
+            measured[(src, dst)] = await ping_stats(executor, policy, src, dst)
+        return measured[(src, dst)]
+
     for rule in policy.rules:
         if isinstance(rule, ReachRule):
             probe = by_id[rule.id]
@@ -70,6 +80,24 @@ async def evaluate(
             passed = probe.ok
             state = "passed" if probe.ok else "dropped"
             detail = f"{rule.src} -> {rule.dst} {rule.min_mtu}-byte DF probe {state}"
+        elif isinstance(rule, LossRule):
+            stats = await quality(rule.src, rule.dst)
+            passed = stats.sent > 0 and stats.loss_pct <= rule.max_loss_pct
+            detail = (
+                f"{rule.src} -> {rule.dst} lost {stats.lost} of {stats.sent} pings "
+                f"({stats.loss_pct:.2f}%), limit {rule.max_loss_pct:g}%"
+                if stats.sent
+                else f"{rule.src} -> {rule.dst} loss could not be measured"
+            )
+        elif isinstance(rule, LatencyRule):
+            stats = await quality(rule.src, rule.dst)
+            passed = stats.avg_ms is not None and stats.avg_ms <= rule.max_avg_ms
+            detail = (
+                f"{rule.src} -> {rule.dst} average round trip {stats.avg_ms:.1f} ms, "
+                f"limit {rule.max_avg_ms:g} ms"
+                if stats.avg_ms is not None
+                else f"{rule.src} -> {rule.dst} no replies to time"
+            )
         elif isinstance(rule, OspfFullRule):
             passed = await ospf_full(executor, rule.node, rule.iface)
             detail = f"{rule.node} {rule.iface} OSPF neighbour {'Full' if passed else 'not Full'}"

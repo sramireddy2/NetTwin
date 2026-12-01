@@ -1,0 +1,29 @@
+id: 034-link-loss-switch-uplink
+title: Access switch uplink drops three packets in a hundred
+tier: D
+layer: L2
+symptom: >
+  NOC ticket: users on both VLANs behind the access switch report file copies that stall
+  and resume, and video calls that break up. It is not constant and a quick ping from a
+  desk usually looks fine. The helpdesk could not reproduce it and closed the first ticket.
+inject:
+  sw1:
+    - kind: netem
+      iface: eth1
+      loss_pct: 3
+ground_truth:
+  node: sw1
+  layer: L2
+  component: link.loss
+  summary: sw1 eth1, the trunk towards r3, randomly drops 3% of the frames it sends, so traffic from both VLANs is lossy while the trunk stays up with the right VLANs
+expected_fix:
+  sw1:
+    - kind: netem
+      iface: eth1
+      action: clear
+expected_failed_rules: [corp-to-srv-loss]
+probe: {node: sw1, cmd: tc qdisc show dev eth1, contains: "loss 3%"}
+notes: >
+  The loss is random, so a two-ping reachability probe across the trunk fails about once in
+  a thousand tries and the loss rule misses it less often than that. A rare extra red rule in
+  a lab run of this scenario is the fault doing what it does.

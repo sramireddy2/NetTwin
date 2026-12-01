@@ -1,6 +1,7 @@
 """Capture and store the state of the twin (read-only; restoring lives in twinlab.snapshot).
 
-A snapshot is the normalised FRR running-config plus kernel networking state of every node,
+A snapshot is the normalised FRR running-config plus kernel networking state of every node
+(links, addresses, VLANs, nftables, netem impairments, tracked kernel parameters),
 content-addressed by sha256. Restoring a snapshot diffs the current state against it and
 runs the minimal set of argv commands (plus `frr-reload.py` for FRR) to get back.
 """
@@ -13,6 +14,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from nettwin_core import sysctl
 from nettwin_core.executor import ExecResult, Executor
 from nettwin_core.models import NodeState, Snapshot
 from nettwin_core.topology import Node, Topology
@@ -141,6 +143,30 @@ def normalise_bridge_vlans(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(out, key=_ifname)
 
 
+def normalise_qdiscs(raw: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Keep only netem impairments, as delay and jitter in ms and loss in percent.
+
+    Every interface has some queueing discipline; the default ones say nothing about the
+    network. tc reports delay in seconds and loss as a fraction, and adds a random seed.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in raw:
+        if entry.get("kind") != "netem" or not entry.get("dev"):
+            continue
+        options = entry.get("options") or {}
+        delay = options.get("delay") or {}
+        loss = options.get("loss-random") or {}
+        out.append(
+            {
+                "dev": str(entry["dev"]),
+                "delay_ms": round(float(delay.get("delay", 0)) * 1000),
+                "jitter_ms": round(float(delay.get("jitter", 0)) * 1000),
+                "loss_pct": round(float(loss.get("loss", 0)) * 100, 2),
+            }
+        )
+    return sorted(out, key=lambda q: q["dev"]) or None
+
+
 # --- accessors on normalised state ----------------------------------------------------------
 
 
@@ -188,6 +214,19 @@ def bridge_vlans(state: NodeState) -> dict[str, set[tuple[int, bool, bool]]]:
     return result
 
 
+def netems(state: NodeState) -> dict[str, tuple[int, int, float]]:
+    """Interface -> (delay ms, jitter ms, loss percent) for every impaired interface."""
+    return {
+        str(q["dev"]): (int(q["delay_ms"]), int(q["jitter_ms"]), float(q["loss_pct"]))
+        for q in state.qdiscs or []
+    }
+
+
+def sysctl_overrides(state: NodeState) -> dict[str, str]:
+    """Tracked kernel parameters that are not at their default, key -> value."""
+    return {str(k): str(v) for k, v in (state.sysctls or {}).items()}
+
+
 # --- capture --------------------------------------------------------------------------------
 
 
@@ -201,6 +240,7 @@ async def capture_node(executor: Executor, node: Node) -> NodeState:
         "addrs": ["ip", "-j", "-4", "addr"],
         "links": ["ip", "-j", "-d", "link"],
         "routes": ["ip", "-j", "-4", "route"],
+        "qdiscs": ["tc", "-j", "qdisc", "show"],
     }
     if node.role in ROUTER_ROLES:
         plan["running_config"] = ["vtysh", "-c", "show running-config"]
@@ -219,10 +259,22 @@ async def capture_node(executor: Executor, node: Node) -> NodeState:
             raise SnapshotError(
                 f"{node.name}: {' '.join(plan[key])} failed: {res.stderr or res.stdout}"
             )
+    raw_links = _json_or_empty(results["links"])
+    # The per-interface kernel parameters can only be asked for once the interfaces are known.
+    reads = sysctl.capture_argvs([_ifname(entry) for entry in raw_links])
+    listing: list[str] = []
+    for argv, res in zip(
+        reads, await asyncio.gather(*(executor.exec(node.name, a) for a in reads)), strict=True
+    ):
+        if not res.ok:
+            raise SnapshotError(f"{node.name}: {' '.join(argv)} failed: {res.stderr or res.stdout}")
+        listing.append(res.stdout)
     state = NodeState(
         addrs=normalise_addrs(_json_or_empty(results["addrs"])),
-        links=normalise_links(_json_or_empty(results["links"])),
+        links=normalise_links(raw_links),
         routes=normalise_routes(_json_or_empty(results["routes"])),
+        qdiscs=normalise_qdiscs(_json_or_empty(results["qdiscs"])),
+        sysctls=sysctl.parse_overrides("\n".join(listing)) or None,
     )
     if "running_config" in results:
         state.running_config = normalise_running_config(results["running_config"].stdout)

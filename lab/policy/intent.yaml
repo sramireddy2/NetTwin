@@ -19,6 +19,12 @@ rules:
   - {kind: reach,    id: inet-to-srv,     src: inet, dst: srv}
   - {kind: reach,    id: inet-no-guest,   src: inet, dst: h20,  expect: deny}
 
+  # Path quality intent: the corporate path to the file server has to be clean and fast, not
+  # just up. One burst of 400 pings measures both; a healthy twin loses none and answers in
+  # well under a millisecond.
+  - {kind: loss,    id: corp-to-srv-loss,    src: h10, dst: srv, max_loss_pct: 0.5}
+  - {kind: latency, id: corp-to-srv-latency, src: h10, dst: srv, max_avg_ms: 50}
+
   # Control plane intent
   - {kind: ospf_full, id: ospf-r1-eth1, node: r1, iface: eth1}
   - {kind: ospf_full, id: ospf-r1-eth2, node: r1, iface: eth2}

@@ -14,6 +14,8 @@ import shlex
 from dataclasses import dataclass
 from typing import Literal
 
+from nettwin_core import sysctl
+
 FRR_TIMEOUT = 10.0
 KERNEL_TIMEOUT = 10.0
 PROBE_TIMEOUT = 20.0
@@ -69,8 +71,17 @@ _IP_VERBS_DENIED = {
 }
 _BRIDGE_OBJECTS = {"vlan", "fdb", "link"}
 _NFT_FLAGS = {"-a", "-s", "-j", "-n", "-nn"}
-_PING_INT_FLAGS = {"-c": (1, 5), "-W": (1, 3), "-w": (1, 10), "-s": (0, 9000), "-t": (1, 255)}
-_SYSCTL_RE = re.compile(r"^net\.ipv4\.[a-z0-9_.]+$")
+_TC_FLAGS = {"-s", "-j", "-d", "-p"}
+_PING_INT_FLAGS = {"-c": (1, 400), "-W": (1, 3), "-w": (1, 10), "-s": (0, 9000), "-t": (1, 255)}
+_PING_INTERVAL_RE = re.compile(r"^(?:1|0\.\d{1,3})$")
+#: A loss measurement needs many packets sent quickly; these bounds keep one inside a probe
+#: timeout and its output to a summary.
+PING_MIN_INTERVAL = 0.005
+PING_MAX_SECONDS = 10.0
+PING_QUIET_ABOVE = 20
+#: Every component between separators is non-empty, so a key can never climb out of net.ipv4.
+_SYSCTL_RE = re.compile(r"^net[./]ipv4(?:[./][A-Za-z0-9_-]+)+$")
+_SYSCTL_PER_IFACE_RE = re.compile(r"^net\.ipv4\.(conf|neigh)\.(.+)\.([a-z0-9_]+)$")
 
 EXAMPLES = (
     "show ip route",
@@ -87,8 +98,11 @@ EXAMPLES = (
     "nft -a list ruleset",
     "ping -c 2 -W 1 -M do -s 1472 10.0.40.10",
     "traceroute -n -w 1 -m 8 10.0.40.10",
+    "ping -c 50 -i 0.2 -q 10.0.23.2",
     "nc -z -w 2 10.0.40.10 80",
     "sysctl net.ipv4.ip_forward",
+    "sysctl net.ipv4.conf.eth2.forwarding",
+    "tc -s qdisc show dev eth2",
 )
 
 
@@ -156,15 +170,39 @@ def _check_nft(argv: list[str]) -> None:
         raise _deny("nft: too many arguments")
 
 
+def _check_tc(argv: list[str]) -> None:
+    """tc [-s] [-j] qdisc show [dev IFACE]: read queueing disciplines, netem included."""
+    i = 1
+    while i < len(argv) and argv[i] in _TC_FLAGS:
+        i += 1
+    rest = argv[i:]
+    if not rest or rest[0] != "qdisc":
+        raise _deny("tc: only 'tc [-s] qdisc show [dev IFACE]' is allowed")
+    rest = rest[1:]
+    if rest and rest[0] in ("show", "list", "ls"):
+        rest = rest[1:]
+    if rest and not (len(rest) == 2 and rest[0] == "dev"):
+        raise _deny("tc: only 'tc [-s] qdisc show [dev IFACE]' is allowed")
+
+
 def _check_ping(argv: list[str]) -> None:
     i = 1
     target: str | None = None
+    count, interval = 1, 1.0
     while i < len(argv):
         tok = argv[i]
         if tok in _PING_INT_FLAGS:
             lo, hi = _PING_INT_FLAGS[tok]
             if i + 1 >= len(argv) or not argv[i + 1].isdigit() or not lo <= int(argv[i + 1]) <= hi:
                 raise _deny(f"ping: {tok} must be an integer between {lo} and {hi}")
+            if tok == "-c":
+                count = int(argv[i + 1])
+            i += 2
+        elif tok == "-i":
+            value = argv[i + 1] if i + 1 < len(argv) else ""
+            if not _PING_INTERVAL_RE.match(value) or float(value) < PING_MIN_INTERVAL:
+                raise _deny(f"ping: -i takes seconds between {PING_MIN_INTERVAL} and 1")
+            interval = float(value)
             i += 2
         elif tok == "-M":
             if i + 1 >= len(argv) or argv[i + 1] not in ("do", "dont", "want", "probe"):
@@ -186,7 +224,14 @@ def _check_ping(argv: list[str]) -> None:
     if target is None:
         raise _deny("ping: missing target")
     if "-c" not in argv:
-        raise _deny("ping: -c <count> is required (max 5)")
+        raise _deny("ping: -c <count> is required")
+    if count * interval > PING_MAX_SECONDS:
+        raise _deny(
+            f"ping: count times interval may not exceed {PING_MAX_SECONDS:.0f} seconds "
+            "(for example -c 10, or -c 50 -i 0.2 -q)"
+        )
+    if count > PING_QUIET_ABOVE and "-q" not in argv:
+        raise _deny(f"ping: more than {PING_QUIET_ABOVE} packets needs -q (summary only)")
 
 
 def _check_traceroute(argv: list[str]) -> None:
@@ -215,8 +260,21 @@ def _check_traceroute(argv: list[str]) -> None:
 
 def _check_sysctl(argv: list[str]) -> None:
     rest = [t for t in argv[1:] if t != "-n"]
-    if len(rest) != 1 or not _SYSCTL_RE.match(rest[0]):
+    if not 1 <= len(rest) <= sysctl.MAX_KEYS_PER_READ or not all(_SYSCTL_RE.match(k) for k in rest):
         raise _deny("sysctl: only reading net.ipv4.* keys is allowed")
+
+
+def _sysctl_key(key: str) -> str:
+    """Name a per-interface key so that sysctl finds an interface with a dot in its name.
+
+    sysctl reads every dot as a separator, so net.ipv4.conf.eth3.10.forwarding has to be
+    asked for as net/ipv4/conf/eth3.10/forwarding. Keys without such an interface, and keys
+    already written with slashes, are passed through untouched.
+    """
+    match = _SYSCTL_PER_IFACE_RE.match(key)
+    if "/" in key or match is None or "." not in match.group(2):
+        return key
+    return f"net/ipv4/{match.group(1)}/{match.group(2)}/{match.group(3)}"
 
 
 def _check_nc(argv: list[str]) -> None:
@@ -250,6 +308,7 @@ _KERNEL_CHECKS = {
     "ping": (_check_ping, PROBE_TIMEOUT),
     "traceroute": (_check_traceroute, PROBE_TIMEOUT),
     "nc": (_check_nc, PROBE_TIMEOUT),
+    "tc": (_check_tc, KERNEL_TIMEOUT),
     "sysctl": (_check_sysctl, KERNEL_TIMEOUT),
 }
 
@@ -281,4 +340,6 @@ def check(cmd: str) -> AllowedCommand:
         raise _deny(f"{argv[0]!r} is not an allowed program")
     fn, timeout = checker
     fn(argv)
+    if argv[0] == "sysctl":
+        argv = [argv[0], *(t if t == "-n" else _sysctl_key(t) for t in argv[1:])]
     return AllowedCommand(argv=argv, family="kernel", timeout=timeout)

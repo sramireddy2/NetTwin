@@ -62,6 +62,26 @@ def test_route_via_rule_normalises_and_rejects_bad_addresses() -> None:
         RouteViaRule(kind="route_via", id="p", node="r3", prefix="10.0.40.0/24", via="eth2")
 
 
+def test_loss_and_latency_rules_need_known_targets_and_sane_limits() -> None:
+    targets = {"h1": {"node": "h1", "ip": "10.0.0.1"}, "srv": {"node": "srv", "ip": "10.0.0.2"}}
+    policy = Policy(
+        targets=targets,
+        rules=[
+            {"kind": "loss", "id": "l", "src": "h1", "dst": "srv"},
+            {"kind": "latency", "id": "t", "src": "h1", "dst": "srv", "max_avg_ms": 20},
+        ],
+    )
+    assert policy.rule("l").max_loss_pct == 0.5
+    assert policy.rule("t").max_avg_ms == 20
+    with pytest.raises(ValidationError):
+        Policy(targets=targets, rules=[{"kind": "loss", "id": "l", "src": "h1", "dst": "nope"}])
+    with pytest.raises(ValidationError):
+        Policy(
+            targets=targets,
+            rules=[{"kind": "latency", "id": "t", "src": "h1", "dst": "srv", "max_avg_ms": 0}],
+        )
+
+
 def test_policy_sha256_is_stable(fixtures: Path) -> None:
     path = fixtures / "intent.yaml"
     assert policy_sha256(path) == policy_sha256(path)

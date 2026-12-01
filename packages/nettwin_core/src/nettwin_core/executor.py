@@ -134,8 +134,18 @@ class FakeExecutor:
     """Scripted executor for tests.
 
     Lookup order: exact (node, argv) match, then longest scripted prefix, then handlers in
-    registration order. Unknown commands return exit 127 so tests fail loudly.
+    registration order. Unknown commands return exit 127 so tests fail loudly, with one
+    exception: the two snapshot reads for impairments and kernel parameters answer as an
+    untuned node would, so a test only scripts them when it is about them.
     """
+
+    @staticmethod
+    def untuned(argv: tuple[str, ...]) -> str | None:
+        if argv == ("tc", "-j", "qdisc", "show"):
+            return "[]"
+        if argv[:1] == ("sysctl",) and "-w" not in argv:
+            return ""
+        return None
 
     def __init__(self, *, output_cap: int = DEFAULT_OUTPUT_CAP) -> None:
         self.calls: list[tuple[str, tuple[str, ...]]] = []
@@ -184,6 +194,9 @@ class FakeExecutor:
             if isinstance(handled, ExecResult):
                 return handled.stdout, handled.stderr, handled.returncode
             return handled, "", 0
+        untuned = self.untuned(argv)
+        if untuned is not None:
+            return untuned, "", 0
         return "", f"FakeExecutor: no script for {node} {' '.join(argv)}", 127
 
     async def exec(

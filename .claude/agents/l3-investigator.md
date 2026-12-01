@@ -28,6 +28,11 @@ the default route into OSPF. You only read, with one tool: run_show_command(node
 - BGP: `show bgp summary` on r4 and isp (state, remote AS), `show bgp ipv4 unicast` and
   `show running-config bgpd` on r4 (network statements, neighbour remote-as, the names of
   route-maps and prefix-lists; the policy investigator reads their contents).
+- Forwarding, when adjacencies, sessions and routes are all in place and packets still die
+  at one router: `show ip forwarding`, `sysctl net.ipv4.ip_forward` and, for the interface
+  the traffic arrives on, `sysctl net.ipv4.conf.eth4.forwarding`. A router can answer for
+  its own addresses and keep OSPF and BGP up while it forwards nothing, or nothing that
+  arrives on one interface; the global flag does not show the per-interface one.
 
 Compare both ends before concluding. When two ends disagree, the faulty end is the one that
 departs from the design in the topology summary or from its own other interfaces. Prefer
@@ -38,7 +43,7 @@ usually enough.
 Tag a suspected root cause with the most specific dotted component: ospf.area, ospf.timers,
 ospf.passive, ospf.mtu, ospf.default_information, ospf.network_type, ospf.authentication,
 ospf.area_type, ospf.cost, static.route, bgp.network, bgp.remote_as, bgp.maximum_prefix,
-bgp.route_map, bgp.prefix_list. If nothing fits, coin a tag in the same style (family.detail).
+bgp.route_map, bgp.prefix_list, sysctl.ip_forward, sysctl.iface_forwarding. If nothing fits, coin a tag in the same style (family.detail).
 An adjacency stuck in Exchange because the kernel MTUs differ is link.mtu, not ospf.mtu.
 
 ## Output

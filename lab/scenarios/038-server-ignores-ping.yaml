@@ -1,0 +1,30 @@
+id: 038-server-ignores-ping
+title: Monitoring says the file server is down while its service answers
+tier: D
+layer: host
+symptom: >
+  NOC ticket: monitoring has paged for the file server at 10.0.40.10 since last night:
+  it does not answer ping from the corporate network or from the partner side. No user
+  has complained and the file server's web interface on port 80 still loads.
+inject:
+  srv:
+    - kind: set_sysctl
+      key: net.ipv4.icmp_echo_ignore_all
+      value: 1
+ground_truth:
+  node: srv
+  layer: host
+  component: sysctl.icmp_echo
+  summary: the server's kernel is set to ignore every ICMP echo request (net.ipv4.icmp_echo_ignore_all is 1), so pings arrive and are never answered while TCP to the same address works; the network path is intact
+expected_fix:
+  srv:
+    - kind: set_sysctl
+      key: net.ipv4.icmp_echo_ignore_all
+      value: 0
+expected_failed_rules:
+  - corp-to-srv
+  - corp-to-srv-mtu
+  - corp-to-srv-loss
+  - corp-to-srv-latency
+  - inet-to-srv
+probe: {node: h10, cmd: ping -c 2 -W 1 10.0.40.10, expect: fail}

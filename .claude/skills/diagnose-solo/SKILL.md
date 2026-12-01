@@ -27,11 +27,20 @@ Use `run_show_command` across the three layers; prefer filtered commands, output
 truncated when long, and compare both ends of a link before blaming it.
 - L2: `ip -br link`, `ip -d link show eth1`, `ip -br addr`, `show interface eth1` (MTU,
   state, addresses on both ends), `bridge vlan show` and `ip -d link show eth3.10` for
-  VLANs, `ip neigh` for a host that cannot reach its gateway.
+  VLANs, `ip neigh` for a host that cannot reach its gateway. For slowness or intermittent
+  loss: `tc -s qdisc show dev eth2` on both ends of each link on the path, hosts and sw1
+  included (a `netem` line is a delay or loss impairment), `traceroute -n` for the hop where
+  the round trip jumps, `ping -c 50 -i 0.2 -q <address>` hop by hop for loss.
 - L3: `show ip ospf neighbor` everywhere; for a broken adjacency `show ip ospf interface
   eth1` on both ends (area, timers, passive, MTU) and `show running-config ospfd`;
   `show ip route`, `show ip route 10.0.40.0/24`, `show ip route static`; `show bgp summary`,
   `show bgp ipv4 unicast`, `show running-config bgpd` on r4 and isp; the default route on r1.
+  When routing is complete and packets still die at one router: `show ip forwarding`,
+  `sysctl net.ipv4.ip_forward` and `sysctl net.ipv4.conf.eth4.forwarding` for the interface
+  the traffic arrives on.
+- Hosts: when one host behaves unlike its neighbours on a healthy path,
+  `sysctl net.ipv4.icmp_echo_ignore_all` (ignores ping, answers on TCP) and
+  `sysctl net.ipv4.ip_default_ttl` (packets expire a few hops out, traceroute completes).
 - Policy: `nft -a list ruleset` on the routers that carry policy (rule order, NAT for the
   guest subnet, the filter keeping guest away from srv); `show route-map`,
   `show ip prefix-list` and the routes isp learned (10.0.20.0/24 must never be there).
@@ -43,13 +52,17 @@ dotted tag: ospf.area, ospf.timers, ospf.passive, ospf.mtu, ospf.default_informa
 ospf.network_type, ospf.authentication, ospf.area_type, ospf.cost, link.mtu,
 interface.shutdown, ip.address, ip.prefixlen, static.route, bgp.network, bgp.remote_as,
 bgp.maximum_prefix, bgp.route_map, bgp.prefix_list, vlan.access, vlan.trunk,
-vlan.subinterface, nft.rule_order, nft.nat, nft.filter; coin one in the same style only if
-nothing fits.
+vlan.subinterface, nft.rule_order, nft.nat, nft.filter, link.delay, link.loss,
+sysctl.ip_forward, sysctl.iface_forwarding, sysctl.icmp_echo, sysctl.ttl; coin one in the
+same style only if nothing fits. layer is L2, L3, policy or host; a fault on an end host's
+own interface or kernel settings is layer host.
 
 ## 4. Change
 Apply the smallest change that restores the design with `apply_config`: one node, typed
 ops (frr_lines are FRR configure-mode lines in order; FRR needs `no ip ospf area X` before
-a new area), nothing beyond what the root cause names. Read the returned diff; if it touched
+a new area; netem with action clear removes a delay or loss impairment from the interface
+that carries it; set_sysctl puts a kernel parameter back), nothing beyond what the root
+cause names. Read the returned diff; if it touched
 more than intended, `rollback` to S0 and apply tighter ops. Record change_ids and S1, the
 after snapshot id of the last change. Check the direct effect with one show command.
 

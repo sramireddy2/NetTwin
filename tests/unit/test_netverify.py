@@ -15,6 +15,7 @@ from nettwin_core.settings import Settings
 from netverify.app import NetVerify, diff_snapshots
 from netverify.attest import issue, load_or_create_key, verify
 from netverify.executor import ReadOnlyExecutor, ReadOnlyViolation
+from netverify.probes import parse_ping_summary
 from netverify.rules import selected_next_hops
 
 LAB = Path(__file__).resolve().parents[2] / "lab"
@@ -28,6 +29,8 @@ def make_fake(
     leaked: dict[str, list[str]] | None = None,
     big_dropped: set[tuple[str, str]] = frozenset(),
     next_hops: dict[tuple[str, str], list[str]] | None = None,
+    lost: dict[tuple[str, str], int] | None = None,
+    rtt_ms: dict[tuple[str, str], float] | None = None,
 ) -> FakeExecutor:
     """Golden twin unless told otherwise. Guest->srv and inet->guest are always blocked."""
     always_blocked = {("h20", "10.0.40.10"), ("inet", "10.0.20.10")}
@@ -35,7 +38,9 @@ def make_fake(
     hops.update(next_hops or {})
 
     def fail(node: str, argv: Sequence[str]) -> ExecResult:
-        return ExecResult(node, tuple(argv), 1, "", "100% packet loss", 0)
+        sent = argv[argv.index("-c") + 1]
+        summary = f"{sent} packets transmitted, 0 received, 100% packet loss, time 3000ms"
+        return ExecResult(node, tuple(argv), 1, summary, "", 0)
 
     def handler(node: str, argv: Sequence[str]) -> ExecResult | str | None:
         if argv[:2] == ("vtysh", "-c"):
@@ -71,6 +76,16 @@ def make_fake(
                 return fail(node, argv)
             if "-M" in argv and (node, target) in big_dropped:
                 return fail(node, argv)
+            if "-q" in argv:
+                # The burst that loss and latency rules measure with.
+                sent = int(argv[argv.index("-c") + 1])
+                received = sent - (lost or {}).get((node, target), 0)
+                avg = (rtt_ms or {}).get((node, target), 0.036)
+                return (
+                    f"{sent} packets transmitted, {received} received, "
+                    f"{100 * (sent - received) / sent:g}% packet loss, time 1994ms\n"
+                    f"rtt min/avg/max/mdev = 0.007/{avg}/0.272/0.036 ms"
+                )
             return "2 packets transmitted, 2 received, 0% packet loss"
         if argv[0] == "nc":
             return ""
@@ -138,6 +153,8 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
     assert {r.kind for r in report.rules} == {
         "reach",
         "path_mtu",
+        "loss",
+        "latency",
         "ospf_full",
         "bgp_established",
         "no_route_leak",
@@ -151,7 +168,13 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
     [
         ({"ospf_down": {("r1", "eth2")}}, {"ospf-r1-eth2"}),
         ({"bgp_down": True}, {"ebgp-r4-isp"}),
-        ({"blocked": {("h10", "10.0.40.10")}}, {"corp-to-srv", "corp-to-srv-mtu"}),
+        (
+            {"blocked": {("h10", "10.0.40.10")}},
+            {"corp-to-srv", "corp-to-srv-mtu", "corp-to-srv-loss", "corp-to-srv-latency"},
+        ),
+        ({"lost": {("h10", "10.0.40.10"): 12}}, {"corp-to-srv-loss"}),
+        ({"lost": {("h10", "10.0.40.10"): 2}}, set()),
+        ({"rtt_ms": {("h10", "10.0.40.10"): 150.2}}, {"corp-to-srv-latency"}),
         ({"big_dropped": {("h10", "10.0.40.10")}}, {"corp-to-srv-mtu"}),
         ({"leaked": {"10.0.20.0/24": ["10.0.20.0/24"]}}, {"no-guest-leak"}),
         ({"next_hops": {("r3", "10.0.40.0/24"): ["10.0.13.1"]}}, {"r3-srv-via-r2"}),
@@ -165,7 +188,7 @@ async def test_intent_check_reports_exactly_the_broken_rules(
     report = await app.intent_check(interval=0.01, converge_timeout=0.05)
     failed = set(report.failed_rules) - {"converged"}
     assert failed == expected
-    assert report.attestation is None
+    assert (report.attestation is None) == bool(expected)
 
 
 async def test_selected_next_hops_reads_only_the_selected_active_route() -> None:
@@ -189,6 +212,29 @@ async def test_selected_next_hops_reads_only_the_selected_active_route() -> None
     assert await selected_next_hops(fake, "r3", "10.0.40.0/24") == ["10.0.23.2"]
     assert await selected_next_hops(fake, "r3", "10.9.9.0/24") == []
     assert await selected_next_hops(fake, "r3", "10.8.8.0/24") == []
+
+
+async def test_loss_and_latency_share_one_burst_and_say_what_they_measured(tmp_path: Path) -> None:
+    fake = make_fake(lost={("h10", "10.0.40.10"): 11}, rtt_ms={("h10", "10.0.40.10"): 150.2})
+    app = make_app(tmp_path, fake)
+    report = await app.intent_check(interval=0.01)
+    details = {r.rule_id: r.detail for r in report.rules}
+    assert details["corp-to-srv-loss"] == "h10 -> srv lost 11 of 400 pings (2.75%), limit 0.5%"
+    assert details["corp-to-srv-latency"] == ("h10 -> srv average round trip 150.2 ms, limit 50 ms")
+    bursts = [argv for node, argv in fake.calls if argv[0] == "ping" and "-q" in argv]
+    assert bursts == [("ping", "-c", "400", "-i", "0.005", "-W", "1", "-q", "10.0.40.10")]
+
+
+def test_parse_ping_summary_reads_iputils_and_survives_anything_else() -> None:
+    lossy = (
+        "--- 10.0.40.10 ping statistics ---\n"
+        "400 packets transmitted, 389 received, 2.75% packet loss, time 2052ms\n"
+        "rtt min/avg/max/mdev = 0.007/0.052/6.151/0.311 ms, pipe 16\n"
+    )
+    assert parse_ping_summary(lossy) == (400, 389, 0.052)
+    dead = "400 packets transmitted, 0 received, +3 errors, 100% packet loss, time 3000ms"
+    assert parse_ping_summary(dead) == (400, 0, None)
+    assert parse_ping_summary("ping: connect: Network is unreachable") == (0, 0, None)
 
 
 async def test_wait_converged_reports_missing_and_stability(tmp_path: Path) -> None:
