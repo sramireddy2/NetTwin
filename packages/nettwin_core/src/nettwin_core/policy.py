@@ -53,6 +53,30 @@ class PathMtuRule(BaseModel):
     min_mtu: int = Field(default=1500, ge=576, le=9216)
 
 
+class LossRule(BaseModel):
+    """A burst of pings from `src` to `dst` may lose at most `max_loss_pct` percent.
+
+    A link can be up, routed and answering while it drops a few packets in every hundred.
+    A two-ping reachability probe almost never notices; this rule sends enough to count.
+    """
+
+    kind: Literal["loss"]
+    id: str
+    src: str
+    dst: str
+    max_loss_pct: float = Field(default=0.5, ge=0, le=100)
+
+
+class LatencyRule(BaseModel):
+    """The average round trip from `src` to `dst` must stay within `max_avg_ms`."""
+
+    kind: Literal["latency"]
+    id: str
+    src: str
+    dst: str
+    max_avg_ms: float = Field(default=50, gt=0)
+
+
 class OspfFullRule(BaseModel):
     """`node` must have an OSPF neighbour in state Full on `iface`."""
 
@@ -125,6 +149,8 @@ class NoSpofRule(BaseModel):
 Rule = Annotated[
     ReachRule
     | PathMtuRule
+    | LossRule
+    | LatencyRule
     | OspfFullRule
     | BgpEstablishedRule
     | NoRouteLeakRule
@@ -146,7 +172,7 @@ class Policy(BaseModel):
             if rule.id in seen:
                 raise ValueError(f"duplicate rule id: {rule.id}")
             seen.add(rule.id)
-            if isinstance(rule, ReachRule | PathMtuRule):
+            if isinstance(rule, ReachRule | PathMtuRule | LossRule | LatencyRule):
                 for name in (rule.src, rule.dst):
                     if name not in self.targets:
                         raise ValueError(f"rule {rule.id} references unknown target {name!r}")

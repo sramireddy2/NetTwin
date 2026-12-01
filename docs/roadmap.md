@@ -18,6 +18,7 @@ Design and rationale live in [design.md](design.md).
 | M10 | `feat/local-agent` | provider-agnostic loop on Ollama, local baseline matrix | local matrix complete |
 | M11 | `chore/readme-results` | README results, recording, limitations | published |
 | M12 | `feat/bench-scenarios-batch1` | ten more scenarios on the existing operations, `route_via` path intent, a TCP service on the file server | each new scenario fails exactly its rules in the lab, fake agent 100 % on all 32 |
+| M13 | `feat/bench-degraded-faults` | `netem` and `set_sysctl` operations with snapshot and rollback support, `loss` and `latency` intent rules, seven scenarios for links and hosts that are degraded rather than down | each new scenario fails exactly its rules in the lab and rolls back clean, golden snapshot id unchanged, fake agent 100 % on all 39 |
 
 ## Status (2026-09-27)
 

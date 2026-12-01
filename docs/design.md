@@ -132,7 +132,8 @@ Tools:
   Rejects pipes, semicolons, redirects. Runs as argv via `docker exec`, 10s timeout, output capped.
 - `apply_config(node, ops)`: `ops` is a list of typed operations (pydantic discriminated union):
   `FrrLines(lines=[...])` applied through `vtysh -c "conf t" -c ...`, `SetMtu`, `AddVlan`, `SetAddr`,
-  `NftRule(action, table, chain, rule)`. Every apply auto-snapshots before and after and returns the
+  `NftRule(action, table, chain, rule)`, `Netem(iface, delay_ms, jitter_ms, loss_pct)` for a link that is
+  up but slow or lossy, `SetSysctl(key, value)` for a short list of tracked kernel parameters. Every apply auto-snapshots before and after and returns the
   running-config diff it produced. The agent never authors the exported diff; the server computes it.
 - `snapshot() -> id`, `rollback(id)`: see tradeoffs for what a snapshot is.
 - `inject_fault(scenario_id)`: benchmark only, gated by a server flag so it is absent from the tool list in
@@ -153,7 +154,8 @@ Owns: judgement. Separate process, separate codebase directory, read-only docker
 - `route_diff(before_id, after_id)`: per node RIB diff from the snapshot store.
 - `intent_check(policy_path)`: evaluates declarative rules from YAML:
   `reach(src, dst, proto, expect)`, `path_mtu(src, dst, min)`, `no_spof(core_nodes)`, `ospf_full(pairs)`,
-  `bgp_established(pairs)`, `no_route_leak(node, prefixes)`, `route_via(node, prefix, next hop)`.
+  `bgp_established(pairs)`, `no_route_leak(node, prefixes)`, `route_via(node, prefix, next hop)`,
+  `loss(src, dst, max percent)`, `latency(src, dst, max average ms)`.
 - `wait_converged(timeout)`: polls OSPF/BGP state until stable. Every check calls this first.
 - On an all-pass result it returns an `attestation` = HMAC(snapshot_id, policy hash, timestamp) with a key
   shared with `twinlab`. That is what lets `twinlab` refuse to export unverified changes without trusting the
@@ -304,6 +306,12 @@ Tier C, nftables:
 20. Filter blocks IP protocol 89 on a link: looks like an L3 fault, cause is policy
 
 Stretch: two faults at once, and a "no fault, symptom is a user error" control scenario to measure false positives.
+
+Tier D, added later, degraded rather than down: delay or random loss on one direction of a link (netem), and
+kernel parameters that leave every session up while packets die (IP forwarding off on a router or on one of
+its interfaces, a host that ignores ping, a host with a default TTL too low to cross the network). These need
+the `Netem` and `SetSysctl` operations and the `loss` and `latency` rules; the list as built is in
+[lab-notes.md](lab-notes.md).
 
 ## 7. Repository layout
 

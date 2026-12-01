@@ -13,6 +13,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
 
+from nettwin_core import sysctl
+
 NODE_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
 IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
@@ -169,8 +171,65 @@ class NftRule(BaseModel):
         return self
 
 
+class Netem(BaseModel):
+    """Impair what an interface sends: added delay (with optional jitter) and random loss.
+
+    `set` replaces whatever impairment the interface has; `clear` removes it. This is the
+    twin's stand-in for a link that is up but bad: a dirty optic, a congested circuit, an
+    overloaded host. It shapes egress only, so each direction of a link is set on its own end.
+    """
+
+    kind: Literal["netem"] = "netem"
+    iface: str
+    action: Literal["set", "clear"] = "set"
+    delay_ms: int = Field(default=0, ge=0, le=5000)
+    jitter_ms: int = Field(default=0, ge=0, le=5000)
+    loss_pct: float = Field(default=0, ge=0, le=100)
+
+    _iface = field_validator("iface")(_iface)
+
+    @field_validator("loss_pct")
+    @classmethod
+    def _round_loss(cls, value: float) -> float:
+        return round(float(value), 2)
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> Netem:
+        impaired = self.delay_ms or self.jitter_ms or self.loss_pct
+        if self.action == "clear" and impaired:
+            raise ValueError("clear takes no delay, jitter or loss")
+        if self.action == "set" and not (self.delay_ms or self.loss_pct):
+            raise ValueError("set needs a delay or a loss; use action clear to remove both")
+        if self.jitter_ms > self.delay_ms:
+            raise ValueError("jitter cannot exceed the delay it varies")
+        return self
+
+
+class SetSysctl(BaseModel):
+    """Set one of the tracked kernel parameters (see :mod:`nettwin_core.sysctl`).
+
+    Keys are written the usual dotted way: net.ipv4.ip_forward, net.ipv4.ip_default_ttl,
+    net.ipv4.icmp_echo_ignore_all, or net.ipv4.conf.<iface>.forwarding for one interface.
+    """
+
+    kind: Literal["set_sysctl"] = "set_sysctl"
+    key: str
+    value: int
+
+    @model_validator(mode="after")
+    def _check_key(self) -> SetSysctl:
+        known = sysctl.spec(self.key)
+        if known is None:
+            allowed = [*sysctl.GLOBAL_KEYS, "net.ipv4.conf.<iface>.forwarding"]
+            raise ValueError(f"{self.key!r} is not a tracked parameter; use one of {allowed}")
+        _, low, high = known
+        if not low <= self.value <= high:
+            raise ValueError(f"{self.key} takes a value between {low} and {high}")
+        return self
+
+
 Op = Annotated[
-    FrrLines | SetMtu | SetAddr | AddVlan | DelVlan | BridgeVlan | NftRule,
+    FrrLines | SetMtu | SetAddr | AddVlan | DelVlan | BridgeVlan | NftRule | Netem | SetSysctl,
     Field(discriminator="kind"),
 ]
 
@@ -192,6 +251,21 @@ def parse_node_ops(data: Any) -> NodeOps:
         if not NODE_RE.fullmatch(node):
             raise ValueError(f"invalid node name: {node!r}")
     return parsed
+
+
+def netem_args(delay_ms: int, jitter_ms: int, loss_pct: float) -> list[str]:
+    """The netem parameters for `tc`, in the order tc prints them back.
+
+    Shared by the op and by snapshot restore, so both write an impairment the same way.
+    """
+    args: list[str] = []
+    if delay_ms:
+        args += ["delay", f"{delay_ms}ms"]
+        if jitter_ms:
+            args.append(f"{jitter_ms}ms")
+    if loss_pct:
+        args += ["loss", f"{loss_pct:g}%"]
+    return args
 
 
 def render(op: Op) -> list[list[str]]:
@@ -249,6 +323,13 @@ def render(op: Op) -> list[list[str]]:
             argv += ["index", str(op.index)]
         argv += (op.rule or "").split()
         return [argv]
+    if isinstance(op, Netem):
+        if op.action == "clear":
+            return [["tc", "qdisc", "del", "dev", op.iface, "root"]]
+        args = netem_args(op.delay_ms, op.jitter_ms, op.loss_pct)
+        return [["tc", "qdisc", "replace", "dev", op.iface, "root", "netem", *args]]
+    if isinstance(op, SetSysctl):
+        return [["sysctl", "-w", f"{sysctl.proc_path(op.key)}={op.value}"]]
     raise TypeError(f"unknown op type: {type(op).__name__}")
 
 

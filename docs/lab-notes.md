@@ -677,3 +677,143 @@ The role files and both skills list five more component tags (`ospf.network_type
 `ospf.authentication`, `ospf.area_type`, `ospf.cost`, `bgp.maximum_prefix`). That is a
 prompt change, a small one, and one more reason the new scenarios belong in a new matrix
 rather than appended to v1.
+
+## Degraded, not down: link impairments and kernel parameters (M13)
+
+Every scenario up to 032 breaks something that a config line or a firewall rule holds. This
+batch adds the faults where nothing is misconfigured in that sense: a link that is up but
+slow or lossy, and kernel settings that leave every adjacency and session up while packets
+die. They needed two new operations, two new intent rules and two more things in a snapshot.
+
+**Operations.**
+
+- `netem {iface, action set|clear, delay_ms, jitter_ms, loss_pct}` puts a netem queueing
+  discipline on an interface (`tc qdisc replace dev X root netem ...`) or removes it. It
+  shapes what the interface sends, so one direction of a link at a time. It is the twin's
+  stand-in for a dirty optic, a congested circuit or an overloaded host.
+- `set_sysctl {key, value}` sets one of a short list of tracked kernel parameters:
+  `net.ipv4.ip_forward`, `net.ipv4.ip_default_ttl`, `net.ipv4.icmp_echo_ignore_all` and
+  `net.ipv4.conf.<iface>.forwarding`. Anything else is refused. The list is short on
+  purpose: only what a snapshot records can be set, so everything that can be changed can be
+  seen and rolled back.
+
+**Snapshots.** A node's state now includes its netem impairments (`tc -j qdisc show`, reduced
+to delay and jitter in ms and loss in percent; the random seed tc reports is dropped) and
+the tracked kernel parameters that are not at their default. Both are left out of the
+content hash while empty, so an untuned twin hashes exactly as it did before the fields
+existed: the golden snapshot id is still `e4a6c253d114`, and the earlier matrices stay
+comparable. Rollback puts both back, in either direction. Three details took a lab run to
+get right:
+
+- Writing `ip_forward` makes the kernel copy the new value onto every interface's
+  `forwarding` flag. Restore writes the global key first and compares the per-interface
+  keys against what that write leaves behind, not against what was captured.
+- zebra prints the live value of `ip_forward` in its running config (`no ip forwarding`), so
+  switching it off with a sysctl also changes the FRR config a snapshot sees, and
+  `frr-reload` switches it back on. Either route to the fix ends in the same state.
+- `sysctl` reads every dot as a separator, so the VLAN sub-interface `eth3.10` has to be
+  named `net/ipv4/conf/eth3.10/forwarding`. The op, the capture and the read-only allowlist
+  all translate. Listing the whole `net.ipv4.conf` tree in one read looked simpler and was
+  wrong: it prints about thirty lines per interface, which on r3 comes close to the
+  executor's 16 kB output cap, and past the cap keys would be lost without an error. The
+  capture asks for exactly
+  the tracked keys, four per command, which also keeps each command inside the 200
+  characters the verifier's read-only gate accepts.
+
+**Rules.** `loss(src, dst, max_loss_pct)` and `latency(src, dst, max_avg_ms)` share one burst
+of 400 pings 5 ms apart (`ping -c 400 -i 0.005 -W 1 -q`), about two seconds. The policy has
+`corp-to-srv-loss` (at most 0.5 %, so up to two of 400) and `corp-to-srv-latency` (average
+at most 50 ms). A healthy twin loses none and answers in about 0.04 ms. Both rules are red
+when the destination does not answer at all, like the MTU and TCP rules for the same pair,
+so the six older scenarios that cut the corporate VLAN off from the server (011, 015, 018,
+025, 026, 030) now list them too.
+
+**What agents can read.** `tc [-s] qdisc show [dev X]` is on the allowlist (the `-s` form
+shows netem's drop counter; `ip -s link` does not count those drops). `ping` may now send up
+to ten seconds of packets, with `-i` down to 5 ms and `-q` required above 20 packets, so
+`ping -c 50 -i 0.2 -q` hop by hop is a usable loss measurement. `sysctl` accepts several
+keys and interface names with a dot.
+
+| Id | Layer | Root cause (node, component) | Expected red rules |
+|---|---|---|---|
+| 033-link-delay-core | L2 | r2: `link.delay` | corp-to-srv-latency |
+| 034-link-loss-switch-uplink | L2 | sw1: `link.loss` | corp-to-srv-loss |
+| 035-slow-server-not-the-network | host | srv: `link.delay` | corp-to-srv-latency |
+| 036-edge-router-not-forwarding | L3 | r4: `sysctl.ip_forward` | corp-to-inet, guest-to-inet, inet-to-srv |
+| 037-interface-forwarding-disabled | L3 | r2: `sysctl.iface_forwarding` | corp-to-srv, corp-to-srv-mtu, corp-to-srv-web, corp-to-srv-loss, corp-to-srv-latency, inet-to-srv |
+| 038-server-ignores-ping | host | srv: `sysctl.icmp_echo` | corp-to-srv, corp-to-srv-mtu, corp-to-srv-loss, corp-to-srv-latency, inet-to-srv |
+| 039-host-low-ttl | host | h10: `sysctl.ttl` | corp-to-inet |
+
+All seven are tier D, a new tier for "degraded, not down". What each one is there to test:
+
+- 033: 150 ms on what r2 sends towards r3. Every ping answers, no adjacency moves, and the
+  traceroute from the desk shows the round trip jump at the second hop. The policy's path
+  rules matter here: raising an OSPF cost to steer around the slow link would clear the
+  latency rule and fail `r3-srv-via-r2`, so the only fix that passes is removing the
+  impairment.
+- 034: 3 % random loss on the switch's trunk port. A five-ping check from a desk passes
+  most of the time, which is what the ticket says the helpdesk saw. The evidence is a
+  measurement (50 or more pings, hop by hop) or the drop counter on the port's queue.
+- 035: the same symptom as 033 with the cause on the server's own interface. Every router
+  hop answers in microseconds and only the last hop is slow. The ticket blames a link that
+  was re-patched last week. The right answer names the host, with layer `host`.
+- 036: IP forwarding off on the edge router. BGP is Established with prefixes both ways,
+  both OSPF adjacencies are Full, r4 answers pings to its own addresses, and nothing
+  crosses it. It fails the same three rules as 013 and 027, for a third reason.
+- 037: forwarding off for one interface only, the one facing the server. Requests reach the
+  server and its replies die on r2, as in 030, but there is no firewall rule to find and
+  `net.ipv4.ip_forward` still reads 1. A traceroute from the server shows no hops at all.
+- 038: the server ignores ICMP echo. Ping fails from everywhere and the web port still
+  answers: the mirror image of 029. The ticket comes from monitoring, not from users.
+- 039: a desk whose default TTL is 3. It reaches the file server, two router hops away, and
+  not the internet, four hops away, and the edge router answers "Time to live exceeded",
+  which reads like a routing loop. Its traceroute completes, because traceroute sets its
+  own TTL, and the guest VLAN on the same path is fine.
+
+Left out: reverse-path filtering. Strict `rp_filter` only drops traffic when the return
+route leaves by another interface, and where this topology has two paths they are equal
+cost, which the kernel's check accepts. Breaking it would take a second fault, and removing
+either one would turn every rule green.
+
+The loss in 034 is random, which no earlier scenario is. A two-ping reachability probe
+across a 3 % lossy link fails about once in a thousand tries (0.03 squared), and five such
+probes cross the trunk; the loss rule misses 3 % loss in 400 pings about once in two
+thousand. So roughly one lab evaluation of 034 in two hundred shows an extra or a missing
+red rule. That was accepted and written into the scenario's notes rather than hidden with a
+retry: lower loss is harder to detect, higher loss makes the reachability rules flap, and
+3 % is what a bad optic looks like.
+
+netem needs the `sch_netem` kernel module. The WSL2 6.6 kernel ships it as a loadable module
+and the first `tc qdisc replace ... netem` from inside a container loads it. On a kernel
+built without it `tc` refuses the qdisc and every netem scenario fails at injection.
+
+`make golden` now also clears every queueing discipline and puts the tracked kernel
+parameters back, before `frr-reload`, because zebra's running config follows `ip_forward`.
+
+The role files and both skills gained the new commands, the two operations and six tags
+(`link.delay`, `link.loss`, `sysctl.ip_forward`, `sysctl.iface_forwarding`,
+`sysctl.icmp_echo`, `sysctl.ttl`), and say that a fault on an end host is layer `host`.
+Like M12 this is a prompt change, so these scenarios belong in the next matrix, not in v1.
+
+Lab verification (2026-12-01): the seven new scenarios inject, show their symptom on the
+probe, fail exactly their expected rules under netverify and roll back byte-identical. The
+lab suite then ran in one uninterrupted pass over all 39 scenarios, the six edited ones
+included: 97 tests in 39 minutes (the golden checks, the intent check on the golden twin and
+on every scenario, symptom and rollback for every scenario, and the show, MTU, export and
+snapshot round-trip tests). A second round-trip test, written while that pass ran, applies
+an impairment and two kernel parameters (one on the VLAN sub-interface `eth3.20`), rolls
+back to golden, then rolls forward to the impaired snapshot and back again; it passes. The
+golden snapshot id is `e4a6c253d114` before and after.
+
+Fake agent, `uv run netbench run --runner fake --matrix v0` resumed over the seven new
+scenarios (servers restarted in bench mode on the new code, the earlier 32 runs kept):
+
+| Config | Runs | Root cause | Fix correct | Verified | No collateral | Minimal | Errors | Mean s | Golden |
+|---|---|---|---|---|---|---|---|---|---|
+| fake | 39 | 100% | 100% | 100% | 100% | 100% | 0 | 30 | 100% |
+
+The new runs took 27 to 33 s each.
+
+The in-process `test_fake_agent` lab test, which M12 never got through in one go
+because the laptop slept, also ran to the end this time: all 39 scenarios in one pass of 56
+minutes, every score 100 %.

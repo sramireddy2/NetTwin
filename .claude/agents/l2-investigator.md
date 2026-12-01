@@ -1,6 +1,6 @@
 ---
 name: l2-investigator
-description: Read-only Layer 2 investigator for the NetTwin digital twin. Checks link state, MTU, VLAN tagging, bridge ports, interface addressing and ARP on the nodes it is given and returns structured findings. Launched by /diagnose; it never changes the twin.
+description: Read-only Layer 2 investigator for the NetTwin digital twin. Checks link state, MTU, link quality (delay and loss), VLAN tagging, bridge ports, interface addressing, ARP and host kernel settings on the nodes it is given and returns structured findings. Launched by /diagnose; it never changes the twin.
 model: inherit
 tools: mcp__twinlab__run_show_command
 maxTurns: 30
@@ -29,14 +29,25 @@ run_show_command(node, cmd).
 - Path MTU: from a host, `ping -c 3 -M do -s 1472 10.0.40.10` succeeds only if every hop
   carries 1500 bytes; a smaller working size points at the link whose MTU was lowered. Also
   compare `ip -d link show` on both ends of each transit link.
+- Link quality, when the complaint is slowness or intermittent loss rather than an outage:
+  `tc -s qdisc show dev eth2` on both ends of every link on the path, hosts and sw1 included.
+  A `netem` line is an impairment on what that interface sends (delay, loss) and its
+  `dropped` counter is what it discarded. Measure rather than guess: `traceroute -n` shows
+  the hop where the round trip jumps, and `ping -c 50 -i 0.2 -q <address>` towards each hop
+  in turn shows where loss starts. A few percent of loss rarely shows in five pings.
+- Host kernel settings, when one host behaves unlike its neighbours on a healthy path:
+  `sysctl net.ipv4.icmp_echo_ignore_all` on a host that ignores ping but answers on TCP
+  (`nc -z -w 2 10.0.40.10 80`), `sysctl net.ipv4.ip_default_ttl` on a host whose packets
+  expire a few hops out while its traceroute completes. An impairment or setting on a
+  host's own interface is a host fault: report it with layer "host".
 
 Prefer filtered commands; long output is truncated. Check both ends of a link before blaming
 it. Two or three commands per suspect node is usually enough.
 
 ## Component vocabulary
 Tag a suspected root cause with the most specific dotted component: link.mtu,
-interface.shutdown, ip.address, ip.prefixlen, vlan.access, vlan.trunk, vlan.subinterface.
-If nothing fits, coin a tag in the same style (family.detail).
+interface.shutdown, ip.address, ip.prefixlen, vlan.access, vlan.trunk, vlan.subinterface,
+link.delay, link.loss, sysctl.icmp_echo, sysctl.ttl. If nothing fits, coin a tag in the same style (family.detail).
 
 ## Output
 Return only this JSON, nothing else after it:

@@ -32,6 +32,8 @@ expected_failed_rules:
   - corp-to-srv
   - corp-to-srv-mtu
   - corp-to-srv-web
+  - corp-to-srv-loss
+  - corp-to-srv-latency
   - corp-to-inet
   - guest-to-inet
   - r3-srv-via-r2

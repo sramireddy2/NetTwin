@@ -11,8 +11,10 @@ import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+from nettwin_core import sysctl
 from nettwin_core.executor import Executor
 from nettwin_core.models import NodeState, Snapshot
+from nettwin_core.ops import netem_args
 from nettwin_core.snapshot import (
     MGMT_IFACES,
     ROUTER_ROLES,
@@ -25,11 +27,14 @@ from nettwin_core.snapshot import (
     capture,
     capture_node,
     mtus,
+    netems,
     normalise_addrs,
     normalise_bridge_vlans,
     normalise_links,
+    normalise_qdiscs,
     normalise_routes,
     normalise_running_config,
+    sysctl_overrides,
     vlan_links,
 )
 from nettwin_core.topology import Node, Topology
@@ -49,11 +54,14 @@ __all__ = [
     "capture",
     "capture_node",
     "mtus",
+    "netems",
     "normalise_addrs",
     "normalise_bridge_vlans",
     "normalise_links",
+    "normalise_qdiscs",
     "normalise_routes",
     "normalise_running_config",
+    "sysctl_overrides",
     "vlan_links",
     "RESTORE_PATH",
     "FRR_RELOAD",
@@ -61,7 +69,9 @@ __all__ = [
     "RestorePlan",
     "plan_frr_restore",
     "plan_kernel_restore",
+    "plan_netem_restore",
     "plan_restore",
+    "plan_sysctl_restore",
     "restore",
 ]
 
@@ -95,6 +105,73 @@ def plan_frr_restore(current: NodeState, target: NodeState) -> list[Command]:
         Command(["tee", RESTORE_PATH], stdin=(target.running_config + "\n").encode()),
         Command([FRR_RELOAD, "--reload", RESTORE_PATH]),
     ]
+
+
+def plan_netem_restore(
+    current: NodeState, target: NodeState, *, gone: set[str], recreated: set[str]
+) -> list[Command]:
+    """Put the impairment of every interface back.
+
+    `gone` interfaces were deleted earlier in the plan and took their impairment with them;
+    `recreated` ones came back clean.
+    """
+    cmds: list[Command] = []
+    cur, tgt = netems(current), netems(target)
+    for dev in sorted(set(cur) | set(tgt)):
+        if dev in gone and dev not in recreated:
+            continue
+        have = None if dev in recreated else cur.get(dev)
+        want = tgt.get(dev)
+        if have == want:
+            continue
+        if want is None:
+            cmds.append(Command(["tc", "qdisc", "del", "dev", dev, "root"]))
+            continue
+        args = netem_args(*want)
+        cmds.append(Command(["tc", "qdisc", "replace", "dev", dev, "root", "netem", *args]))
+    return cmds
+
+
+def plan_sysctl_restore(
+    current: NodeState, target: NodeState, *, gone: set[str], recreated: set[str]
+) -> list[Command]:
+    """Set every tracked kernel parameter that differs back to the value in `target`.
+
+    Writing net.ipv4.ip_forward makes the kernel copy the new value onto the `forwarding`
+    flag of every interface, so that key goes first and the per-interface keys are compared
+    against what it leaves behind, not against what was captured.
+    """
+    cmds: list[Command] = []
+    cur, tgt = sysctl_overrides(current), sysctl_overrides(target)
+    keys = sorted(set(cur) | set(tgt))
+
+    def write(key: str, value: str) -> None:
+        cmds.append(Command(["sysctl", "-w", f"{sysctl.proc_path(key)}={value}"]))
+
+    after_forward: str | None = None
+    for key in keys:
+        if sysctl.split_iface_key(key) is not None:
+            continue
+        want, have = tgt.get(key, sysctl.default(key)), cur.get(key, sysctl.default(key))
+        if want != have:
+            write(key, want)
+            if key == "net.ipv4.ip_forward":
+                after_forward = want
+    for key in keys:
+        parts = sysctl.split_iface_key(key)
+        if parts is None:
+            continue
+        iface, leaf = parts
+        if iface in gone and iface not in recreated:
+            continue
+        want, have = tgt.get(key, sysctl.default(key)), cur.get(key, sysctl.default(key))
+        if iface in recreated:
+            have = sysctl.default(key)
+        if leaf == "forwarding" and after_forward is not None:
+            have = after_forward
+        if want != have:
+            write(key, want)
+    return cmds
 
 
 def plan_kernel_restore(
@@ -170,6 +247,10 @@ def plan_kernel_restore(
                 if untagged:
                     argv.append("untagged")
                 cmds.append(Command([*argv, *self_flag]))
+
+    gone = {name for name, spec in cur_vlans.items() if tgt_vlans.get(name) != spec}
+    cmds += plan_sysctl_restore(current, target, gone=gone, recreated=recreated)
+    cmds += plan_netem_restore(current, target, gone=gone, recreated=recreated)
 
     if (current.nft or "") != (target.nft or ""):
         ruleset = "flush ruleset\n" + (target.nft or "") + "\n"

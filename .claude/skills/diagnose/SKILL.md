@@ -41,7 +41,10 @@ Merge the findings into exactly one RootCause: {node, layer, component, summary}
   ospf.area_type, ospf.cost, link.mtu, interface.shutdown, ip.address, ip.prefixlen,
   static.route, bgp.network, bgp.remote_as, bgp.maximum_prefix, bgp.route_map,
   bgp.prefix_list, vlan.access, vlan.trunk, vlan.subinterface, nft.rule_order, nft.nat,
-  nft.filter.
+  nft.filter, link.delay, link.loss, sysctl.ip_forward, sysctl.iface_forwarding,
+  sysctl.icmp_echo, sysctl.ttl.
+- layer is L2, L3, policy or host. A fault on an end host's own interface or kernel settings
+  is layer host, on the host's node.
 - If the evidence is contradictory, launch one investigator again with the specific
   question (at most once), then decide.
 
