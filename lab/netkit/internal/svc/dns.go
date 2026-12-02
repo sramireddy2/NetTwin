@@ -62,8 +62,14 @@ func (z Zone) Answer(query []byte) []byte {
 	return dnsmsg.BuildResponse(h.ID, q, dnsmsg.RcodeNoError, addrs, answerTTL)
 }
 
+// An Answerer turns one DNS query into its reply, or nil to send nothing. A Zone is one;
+// so is a Store, whose records can change while the responder runs.
+type Answerer interface {
+	Answer(query []byte) []byte
+}
+
 // ServeDNS answers queries arriving on pc from the zone until ctx ends.
-func ServeDNS(ctx context.Context, pc net.PacketConn, zone Zone, log *slog.Logger) error {
+func ServeDNS(ctx context.Context, pc net.PacketConn, zone Answerer, log *slog.Logger) error {
 	return servePackets(ctx, pc, func(datagram []byte, from net.Addr) []byte {
 		reply := zone.Answer(datagram)
 		if reply == nil {

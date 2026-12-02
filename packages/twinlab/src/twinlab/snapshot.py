@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from nettwin_core import sysctl
 from nettwin_core.executor import Executor
 from nettwin_core.models import NodeState, Snapshot
-from nettwin_core.ops import netem_args
+from nettwin_core.ops import RESOLV_CONF, netem_args, resolv_conf
 from nettwin_core.snapshot import (
     MGMT_IFACES,
     ROUTER_ROLES,
@@ -27,6 +27,7 @@ from nettwin_core.snapshot import (
     capture,
     capture_node,
     mtus,
+    nameservers,
     netems,
     normalise_addrs,
     normalise_bridge_vlans,
@@ -34,6 +35,8 @@ from nettwin_core.snapshot import (
     normalise_qdiscs,
     normalise_routes,
     normalise_running_config,
+    record_overrides,
+    stopped_services,
     sysctl_overrides,
     vlan_links,
 )
@@ -54,6 +57,7 @@ __all__ = [
     "capture",
     "capture_node",
     "mtus",
+    "nameservers",
     "netems",
     "normalise_addrs",
     "normalise_bridge_vlans",
@@ -61,6 +65,8 @@ __all__ = [
     "normalise_qdiscs",
     "normalise_routes",
     "normalise_running_config",
+    "record_overrides",
+    "stopped_services",
     "sysctl_overrides",
     "vlan_links",
     "RESTORE_PATH",
@@ -70,7 +76,9 @@ __all__ = [
     "plan_frr_restore",
     "plan_kernel_restore",
     "plan_netem_restore",
+    "plan_resolver_restore",
     "plan_restore",
+    "plan_service_restore",
     "plan_sysctl_restore",
     "restore",
 ]
@@ -89,13 +97,18 @@ class Command:
 class RestorePlan:
     frr: list[Command] = field(default_factory=list)
     kernel: list[Command] = field(default_factory=list)
+    services: list[Command] = field(default_factory=list)
+
+    @property
+    def commands(self) -> tuple[Command, ...]:
+        return (*self.frr, *self.kernel, *self.services)
 
     @property
     def empty(self) -> bool:
-        return not self.frr and not self.kernel
+        return not self.commands
 
     def argv(self) -> list[list[str]]:
-        return [c.argv for c in (*self.frr, *self.kernel)]
+        return [c.argv for c in self.commands]
 
 
 def plan_frr_restore(current: NodeState, target: NodeState) -> list[Command]:
@@ -258,11 +271,48 @@ def plan_kernel_restore(
     return cmds
 
 
+def plan_service_restore(current: NodeState, target: NodeState) -> list[Command]:
+    """Start and stop services and set DNS records until the node reports what `target` did.
+
+    A name that differs now and did not in `target` goes back to what the server was
+    started with; only the server knows what that was, so it is asked to reset the name.
+    """
+    cmds: list[Command] = []
+    cur_stopped, tgt_stopped = stopped_services(current), stopped_services(target)
+    for name in sorted(cur_stopped - tgt_stopped):
+        cmds.append(Command(["netsvc", "ctl", "start", name]))
+    for name in sorted(tgt_stopped - cur_stopped):
+        cmds.append(Command(["netsvc", "ctl", "stop", name]))
+    cur_records, tgt_records = record_overrides(current), record_overrides(target)
+    for name in sorted(set(cur_records) | set(tgt_records)):
+        if cur_records.get(name) == tgt_records.get(name):
+            continue
+        if name not in tgt_records:
+            cmds.append(Command(["netsvc", "ctl", "record", "reset", name]))
+        elif tgt_records[name]:
+            cmds.append(Command(["netsvc", "ctl", "record", "set", name, *tgt_records[name]]))
+        else:
+            cmds.append(Command(["netsvc", "ctl", "record", "del", name]))
+    return cmds
+
+
+def plan_resolver_restore(current: NodeState, target: NodeState, node: Node) -> list[Command]:
+    """Rewrite the host's resolv.conf when its nameservers are not the ones in `target`."""
+    want = nameservers(target, node.resolver)
+    if nameservers(current, node.resolver) == want:
+        return []
+    return [Command(["tee", RESOLV_CONF], stdin=resolv_conf(want).encode())]
+
+
 def plan_restore(current: NodeState, target: NodeState, node: Node) -> RestorePlan:
     plan = RestorePlan()
     if node.role in ROUTER_ROLES:
         plan.frr = plan_frr_restore(current, target)
     plan.kernel = plan_kernel_restore(current, target)
+    if node.services:
+        plan.services += plan_service_restore(current, target)
+    if node.resolver:
+        plan.services += plan_resolver_restore(current, target, node)
     return plan
 
 
@@ -277,7 +327,7 @@ async def restore(
         if tgt is None:
             return node.name, []
         plan = plan_restore(cur, tgt, node)
-        for cmd in (*plan.frr, *plan.kernel):
+        for cmd in plan.commands:
             res = await executor.exec(node.name, cmd.argv, timeout=60, stdin=cmd.stdin)
             if not res.ok:
                 detail = res.stderr or res.stdout

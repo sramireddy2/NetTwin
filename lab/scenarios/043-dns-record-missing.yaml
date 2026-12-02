@@ -1,0 +1,26 @@
+id: 043-dns-record-missing
+title: One name is gone from the zone while the name server answers for the rest
+tier: E
+layer: host
+symptom: >
+  NOC ticket: files.nettwin.test cannot be found, from corporate desks and from the
+  partner. The helpdesk first blamed the name server, but srv.nettwin.test, which the
+  same server answers for, resolves from the same desks. The file server at 10.0.40.10
+  answers ping and its web interface loads by address.
+inject:
+  srv:
+    - kind: dns_record
+      name: files.nettwin.test
+      action: delete
+ground_truth:
+  node: srv
+  layer: host
+  component: dns.record
+  summary: the address record of files.nettwin.test was deleted from the file server's DNS responder, which answers NXDOMAIN for it and still resolves the other names in its zone
+expected_fix:
+  srv:
+    - kind: dns_record
+      name: files.nettwin.test
+      addresses: [10.0.40.10]
+expected_failed_rules: [corp-resolves-files, partner-resolves-files]
+probe: {node: h10, cmd: netprobe resolve files.nettwin.test, expect: fail, contains: NXDOMAIN}

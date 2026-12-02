@@ -30,10 +30,18 @@ reasoning) and you cannot export.
 - Use typed ops. frr_lines lines are FRR configure-mode lines, in order, for example
   ["interface eth1", " no ip ospf area 0.0.0.0", " ip ospf area 0.0.0.1"]. Kernel changes use
   set_mtu, set_addr, add_vlan, del_vlan, bridge_vlan, nft_rule, netem and set_sysctl.
+  Services use service, dns_record and set_resolver.
 - A delay or loss impairment is removed where it sits, with netem {iface, action: "clear"}
   on the interface that carries it; do not route around a bad link. A kernel parameter is
   put back with set_sysctl {key, value}, for example
   {"kind": "set_sysctl", "key": "net.ipv4.conf.eth4.forwarding", "value": 1}.
+- A stopped service is started where it runs: {"kind": "service", "name": "dns", "action":
+  "start"} on srv (names: dns, http, echo). A DNS name is given exactly the addresses it
+  should have with {"kind": "dns_record", "name": "files.nettwin.test", "addresses":
+  ["10.0.40.10"]} on srv; that replaces whatever it has, and recreates a deleted name. A
+  host's nameservers are set on that host with {"kind": "set_resolver", "nameservers":
+  ["10.0.40.10"]}. Do not answer a wrong record or a wrong resolver with a firewall or
+  routing change.
 - apply_config snapshots before and after, rolls back by itself if an op fails, and returns
   the change id, the after snapshot id and the diff. Read the diff: if it touched more than
   you meant, rollback to S0 and apply again with tighter ops.

@@ -15,10 +15,28 @@ from nettwin_core.settings import Settings
 from netverify.app import NetVerify, diff_snapshots
 from netverify.attest import issue, load_or_create_key, verify
 from netverify.executor import ReadOnlyExecutor, ReadOnlyViolation
-from netverify.probes import describe, parse_netprobe
+from netverify.probes import describe, describe_lookup, parse_netprobe
 from netverify.rules import selected_next_hops
 
 LAB = Path(__file__).resolve().parents[2] / "lab"
+
+
+#: `netprobe resolve files.nettwin.test` on a host of the golden twin.
+RESOLVED = {
+    "name": "files.nettwin.test",
+    "nameservers": ["10.0.40.10"],
+    "server": "10.0.40.10",
+    "rcode": "NOERROR",
+    "answers": ["10.0.40.10"],
+    "rtt_ms": 0.21,
+}
+NXDOMAIN = {**RESOLVED, "rcode": "NXDOMAIN", "answers": []}
+UNANSWERED = {
+    "name": "files.nettwin.test",
+    "nameservers": ["10.0.40.53"],
+    "failed": [{"server": "10.0.40.53", "error": "timeout"}],
+    "error": "no_answer",
+}
 
 
 def make_fake(
@@ -31,6 +49,7 @@ def make_fake(
     next_hops: dict[tuple[str, str], list[str]] | None = None,
     lost: dict[tuple[str, str], int] | None = None,
     rtt_ms: dict[tuple[str, str], float] | None = None,
+    lookups: dict[str, dict | str] | None = None,
 ) -> FakeExecutor:
     """Golden twin unless told otherwise. Guest->srv and inet->guest are always blocked."""
     always_blocked = {("h20", "10.0.40.10"), ("inet", "10.0.20.10")}
@@ -90,6 +109,13 @@ def make_fake(
             return icmp(node, argv)
         if argv[:2] == ("netprobe", "tcp"):
             return json.dumps({"target": argv[-2], "port": int(argv[-1]), "open": True})
+        if argv[:2] == ("netprobe", "resolve"):
+            # What netprobe resolve prints: the golden answer unless this host is given another.
+            result = (lookups or {}).get(node, RESOLVED)
+            if isinstance(result, str):
+                return ExecResult(node, tuple(argv), 2, "", result, 0)
+            ok = result.get("rcode") == "NOERROR" and result.get("answers")
+            return ExecResult(node, tuple(argv), 0 if ok else 1, json.dumps(result), "", 0)
         if argv[0] == "ip":
             return "[]"
         if argv[0] in ("nft", "bridge"):
@@ -161,6 +187,7 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
         "no_route_leak",
         "route_via",
         "no_spof",
+        "resolve",
     }
 
 
@@ -180,6 +207,21 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
         ({"leaked": {"10.0.20.0/24": ["10.0.20.0/24"]}}, {"no-guest-leak"}),
         ({"next_hops": {("r3", "10.0.40.0/24"): ["10.0.13.1"]}}, {"r3-srv-via-r2"}),
         ({"next_hops": {("r2", "10.0.10.0/24"): []}}, {"r2-corp-via-r3"}),
+        ({"lookups": {"h10": NXDOMAIN}}, {"corp-resolves-files"}),
+        ({"lookups": {"h10": UNANSWERED}}, {"corp-resolves-files"}),
+        (
+            {"lookups": {"inet": {**RESOLVED, "answers": ["10.0.40.11"]}}},
+            {"partner-resolves-files"},
+        ),
+        (
+            {
+                "lookups": dict.fromkeys(
+                    ("h10", "inet"), {**RESOLVED, "answers": ["10.0.40.11", "10.0.40.10"]}
+                )
+            },
+            {"corp-resolves-files", "partner-resolves-files"},
+        ),
+        ({"lookups": {"h10": "sh: netprobe: not found"}}, {"corp-resolves-files"}),
     ],
 )
 async def test_intent_check_reports_exactly_the_broken_rules(
@@ -259,6 +301,37 @@ def test_describe_and_parse_cover_every_shape_netprobe_prints() -> None:
     assert describe(looped) == (
         "0 of 2 answered, ttl_exceeded from 10.0.14.2, not sent: message_too_long"
     )
+
+
+async def test_resolve_rules_say_what_the_host_was_told(tmp_path: Path) -> None:
+    fake = make_fake(lookups={"h10": {**RESOLVED, "answers": ["10.0.40.11"]}, "inet": NXDOMAIN})
+    report = await make_app(tmp_path, fake).intent_check(interval=0.01, converge_timeout=0.05)
+    details = {r.rule_id: r.detail for r in report.rules if r.kind == "resolve"}
+    assert details == {
+        "corp-resolves-files": (
+            "h10 resolves files.nettwin.test: 10.0.40.11 from 10.0.40.10, expected 10.0.40.10"
+        ),
+        "partner-resolves-files": (
+            "inet resolves files.nettwin.test: NXDOMAIN from 10.0.40.10, expected 10.0.40.10"
+        ),
+    }
+    # The lookup is one netprobe call per rule, run on the host the rule names.
+    asked = [(n, a) for n, a in fake.calls if a[:2] == ("netprobe", "resolve")]
+    argv = ("netprobe", "resolve", "-W", "2", "-n", "2", "files.nettwin.test")
+    assert asked == [("h10", argv), ("inet", argv)]
+
+
+def test_describe_lookup_covers_every_shape_netprobe_resolve_prints() -> None:
+    assert describe_lookup(RESOLVED) == "10.0.40.10 from 10.0.40.10"
+    assert describe_lookup(NXDOMAIN) == "NXDOMAIN from 10.0.40.10"
+    assert describe_lookup(UNANSWERED) == "no answer from 10.0.40.53 (timeout)"
+    assert describe_lookup({**RESOLVED, "answers": []}) == "no address from 10.0.40.10"
+    second = {**RESOLVED, "failed": [{"server": "10.0.40.53", "error": "port_unreachable"}]}
+    assert describe_lookup(second) == (
+        "10.0.40.10 from 10.0.40.10; no answer from 10.0.40.53 (port_unreachable)"
+    )
+    none = {"name": "files.nettwin.test", "nameservers": [], "error": "no_nameservers"}
+    assert describe_lookup(none) == "no nameserver configured"
 
 
 async def test_a_probe_that_did_not_run_is_never_a_pass(tmp_path: Path) -> None:

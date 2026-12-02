@@ -1,14 +1,16 @@
 """Capture and store the state of the twin (read-only; restoring lives in twinlab.snapshot).
 
 A snapshot is the normalised FRR running-config plus kernel networking state of every node
-(links, addresses, VLANs, nftables, netem impairments, tracked kernel parameters),
-content-addressed by sha256. Restoring a snapshot diffs the current state against it and
-runs the minimal set of argv commands (plus `frr-reload.py` for FRR) to get back.
+(links, addresses, VLANs, nftables, netem impairments, tracked kernel parameters) and, where
+a node has them, its services and resolver configuration, content-addressed by sha256.
+Restoring a snapshot diffs the current state against it and runs the minimal set of argv
+commands (plus `frr-reload.py` for FRR) to get back.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 from pathlib import Path
@@ -17,6 +19,7 @@ from typing import Any
 from nettwin_core import sysctl
 from nettwin_core.executor import ExecResult, Executor
 from nettwin_core.models import NodeState, Snapshot
+from nettwin_core.ops import RESOLV_CONF
 from nettwin_core.topology import Node, Topology
 
 ROUTER_ROLES = frozenset({"router"})
@@ -167,6 +170,48 @@ def normalise_qdiscs(raw: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     return sorted(out, key=lambda q: q["dev"]) or None
 
 
+def normalise_services(raw: Any) -> dict[str, Any] | None:
+    """What the service process says has changed since it started, or None for nothing.
+
+    `netsvc ctl status` reports the stopped services and the DNS names whose addresses
+    differ (an empty list for a deleted name) under "changed". Only that is kept: what the
+    server was started with is part of the lab's definition, like a kernel default.
+    """
+    changed = raw.get("changed") if isinstance(raw, dict) else None
+    if not isinstance(changed, dict):
+        return None
+    out: dict[str, Any] = {}
+    stopped = sorted(str(name) for name in changed.get("stopped") or [])
+    if stopped:
+        out["stopped"] = stopped
+    records = {
+        str(name): sorted(str(a) for a in addrs or [])
+        for name, addrs in (changed.get("records") or {}).items()
+    }
+    if records:
+        out["records"] = dict(sorted(records.items()))
+    return out or None
+
+
+def parse_nameservers(text: str) -> list[str]:
+    """The IPv4 nameservers of a resolv.conf, in order, as a stub resolver would use them."""
+    servers: list[str] = []
+    for line in text.splitlines():
+        fields = line.split("#", 1)[0].split(";", 1)[0].split()
+        if len(fields) >= 2 and fields[0] == "nameserver":
+            try:
+                servers.append(str(ipaddress.IPv4Address(fields[1])))
+            except ValueError:
+                continue
+    return servers[:3]
+
+
+def resolver_override(text: str, default: list[str]) -> dict[str, Any] | None:
+    """The nameservers in a host's resolv.conf when they are not the ones it is meant to use."""
+    servers = parse_nameservers(text)
+    return None if servers == default else {"nameservers": servers}
+
+
 # --- accessors on normalised state ----------------------------------------------------------
 
 
@@ -227,6 +272,25 @@ def sysctl_overrides(state: NodeState) -> dict[str, str]:
     return {str(k): str(v) for k, v in (state.sysctls or {}).items()}
 
 
+def stopped_services(state: NodeState) -> set[str]:
+    return {str(name) for name in (state.services or {}).get("stopped", [])}
+
+
+def record_overrides(state: NodeState) -> dict[str, list[str]]:
+    """DNS name -> addresses for every name that differs from what the server started with."""
+    return {
+        str(name): [str(a) for a in addrs]
+        for name, addrs in (state.services or {}).get("records", {}).items()
+    }
+
+
+def nameservers(state: NodeState, default: list[str]) -> list[str]:
+    """The nameservers a host asks: the captured ones, or its default when none were."""
+    if state.resolver is None:
+        return list(default)
+    return [str(server) for server in state.resolver.get("nameservers", [])]
+
+
 # --- capture --------------------------------------------------------------------------------
 
 
@@ -247,6 +311,10 @@ async def capture_node(executor: Executor, node: Node) -> NodeState:
         plan["nft"] = ["nft", "-s", "list", "ruleset"]
     if node.role in SWITCH_ROLES:
         plan["bridge_vlans"] = ["bridge", "-j", "vlan", "show"]
+    if node.services:
+        plan["services"] = ["netsvc", "ctl", "status"]
+    if node.resolver:
+        plan["resolver"] = ["cat", RESOLV_CONF]
     results = dict(
         zip(
             plan,
@@ -281,6 +349,13 @@ async def capture_node(executor: Executor, node: Node) -> NodeState:
         state.nft = results["nft"].stdout.strip()
     if "bridge_vlans" in results:
         state.bridge_vlans = normalise_bridge_vlans(_json_or_empty(results["bridge_vlans"]))
+    if "services" in results:
+        try:
+            state.services = normalise_services(json.loads(results["services"].stdout))
+        except json.JSONDecodeError as exc:
+            raise SnapshotError(f"{node.name}: netsvc ctl status did not answer in JSON") from exc
+    if "resolver" in results:
+        state.resolver = resolver_override(results["resolver"].stdout, node.resolver)
     return state
 
 

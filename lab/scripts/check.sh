@@ -35,6 +35,8 @@ expect guest-no-srv     blocked h20  "${PING[@]}" 10.0.40.10
 expect srv-to-corp      ok      srv  "${PING[@]}" 10.0.10.10
 expect inet-to-srv      ok      inet "${PING[@]}" 10.0.40.10
 expect inet-no-guest    blocked inet "${PING[@]}" 10.0.20.10
+expect corp-resolves    ok      h10  nslookup -type=a files.nettwin.test
+expect partner-resolves ok      inet nslookup -type=a files.nettwin.test
 expect lo-r1-to-r4      ok      r1   "${PING[@]}" 10.255.0.4
 expect lo-r3-to-r4      ok      r3   "${PING[@]}" 10.255.0.4
 

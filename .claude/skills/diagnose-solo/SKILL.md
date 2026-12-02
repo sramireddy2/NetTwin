@@ -20,7 +20,8 @@ ablation configuration of the benchmark.
 ## 1. Baseline
 Read the twinlab resource `lab://topology` (ReadMcpResourceTool with server `twinlab`) and
 note nodes, links with both interface names, subnets, OSPF areas, BGP AS numbers, VLANs and
-host addresses. Call `snapshot` and record its id as S0.
+host addresses, and for each node its `resolver` (the nameserver it is meant to ask) and
+whether it runs `services`. Call `snapshot` and record its id as S0.
 
 ## 2. Investigate
 Use `run_show_command` across the three layers; prefer filtered commands, output is
@@ -47,6 +48,17 @@ truncated when long, and compare both ends of a link before blaming it.
 - Policy: `nft -a list ruleset` on the routers that carry policy (rule order, NAT for the
   guest subnet, the filter keeping guest away from srv); `show route-map`,
   `show ip prefix-list` and the routes isp learned (10.0.20.0/24 must never be there).
+- Services and names, when an address answers ping and one port or one name on it does
+  not. srv (10.0.40.10) serves a web interface on TCP 80 and is the name server for
+  nettwin.test; files.nettwin.test must resolve to 10.0.40.10 only. `netprobe tcp
+  10.0.40.10 80` from the client: `timeout` is a drop on the path (read the filters),
+  `refused` is a server with nothing listening (`netsvc ctl status` and `ss -lntu` on
+  srv). For a name: `netprobe resolve files.nettwin.test` on the client uses its own
+  `/etc/resolv.conf` and says which server it asked and what came back; `cat
+  /etc/resolv.conf` against the host's `resolver` in the topology; `netprobe dns
+  10.0.40.10 files.nettwin.test` asks the server directly; `netsvc ctl status` on srv
+  shows its records and, under `changed`, what differs from the way it was started. Read
+  every address in an answer: one too many fails only some of the time.
 
 ## 3. Decide the root cause
 Exactly one RootCause: {node, layer, component, summary}. When two ends disagree, the faulty
@@ -56,16 +68,19 @@ ospf.network_type, ospf.authentication, ospf.area_type, ospf.cost, link.mtu,
 interface.shutdown, ip.address, ip.prefixlen, static.route, bgp.network, bgp.remote_as,
 bgp.maximum_prefix, bgp.route_map, bgp.prefix_list, vlan.access, vlan.trunk,
 vlan.subinterface, nft.rule_order, nft.nat, nft.filter, link.delay, link.loss,
-sysctl.ip_forward, sysctl.iface_forwarding, sysctl.icmp_echo, sysctl.ttl; coin one in the
-same style only if nothing fits. layer is L2, L3, policy or host; a fault on an end host's
-own interface or kernel settings is layer host.
+sysctl.ip_forward, sysctl.iface_forwarding, sysctl.icmp_echo, sysctl.ttl, service.dns,
+service.http, dns.record, dns.resolver; coin one in the same style only if nothing fits.
+layer is L2, L3, policy or host; a fault on an end host's own interface, kernel settings,
+services, DNS records or resolver is layer host, on the node that holds it.
 
 ## 4. Change
 Apply the smallest change that restores the design with `apply_config`: one node, typed
 ops (frr_lines are FRR configure-mode lines in order; FRR needs `no ip ospf area X` before
 a new area; netem with action clear removes a delay or loss impairment from the interface
-that carries it; set_sysctl puts a kernel parameter back), nothing beyond what the root
-cause names. Read the returned diff; if it touched
+that carries it; set_sysctl puts a kernel parameter back; service {name, action: start}
+on srv starts a stopped service; dns_record {name, addresses} on srv gives a name exactly
+those addresses; set_resolver {nameservers} on a host sets the servers it asks), nothing
+beyond what the root cause names. Read the returned diff; if it touched
 more than intended, `rollback` to S0 and apply tighter ops. Record change_ids and S1, the
 after snapshot id of the last change. Check the direct effect with one show command.
 

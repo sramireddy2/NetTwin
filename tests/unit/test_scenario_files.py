@@ -11,6 +11,7 @@ from nettwin_core.policy import load_policy
 from nettwin_core.scenario import Scenario, load_scenarios
 from nettwin_core.topology import load_topology
 from twinlab.allowlist import check
+from twinlab.apply import check_node_supports
 
 LAB = Path(__file__).resolve().parents[2] / "lab"
 SCENARIOS = load_scenarios(LAB / "scenarios")
@@ -30,6 +31,8 @@ def test_scenario_ids_are_unique_and_sequential() -> None:
 def test_scenario_is_consistent(scenario: Scenario) -> None:
     for node in (*scenario.inject, *scenario.expected_fix):
         assert node in TOPOLOGY.nodes, node
+    for node, ops in (*scenario.inject.items(), *scenario.expected_fix.items()):
+        check_node_supports(TOPOLOGY.nodes[node], ops)
     assert "NOC ticket" in scenario.symptom
     assert set(scenario.expected_failed_rules) <= RULE_IDS, scenario.expected_failed_rules
     if scenario.tier == "control":
@@ -60,5 +63,5 @@ def test_scenario_is_consistent(scenario: Scenario) -> None:
 
 def test_tiers_are_all_represented() -> None:
     tiers = {s.tier for s in SCENARIOS}
-    assert tiers == {"A", "B", "C", "D", "stretch", "control"}
-    assert len(SCENARIOS) == 39
+    assert tiers == {"A", "B", "C", "D", "E", "stretch", "control"}
+    assert len(SCENARIOS) == 46

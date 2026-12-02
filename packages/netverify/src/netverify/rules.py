@@ -16,11 +16,12 @@ from nettwin_core.policy import (
     PathMtuRule,
     Policy,
     ReachRule,
+    ResolveRule,
     RouteViaRule,
 )
 from nettwin_core.topology import Topology
 from netverify.converge import bgp_established, ospf_full
-from netverify.probes import PingStats, ProbeResult, ping_stats
+from netverify.probes import PingStats, ProbeResult, lookup, ping_stats
 
 
 async def leaked_prefixes(executor: Executor, node: str, prefix: str) -> list[str]:
@@ -97,6 +98,13 @@ async def evaluate(
                 f"limit {rule.max_avg_ms:g} ms"
                 if stats.avg_ms is not None
                 else f"{rule.src} -> {rule.dst} no replies to time"
+            )
+        elif isinstance(rule, ResolveRule):
+            found = await lookup(executor, policy, rule)
+            passed = found.measured is not None and found.answers == rule.expect
+            detail = (
+                f"{rule.src} resolves {rule.name}: {found.detail or 'the lookup did not run'}, "
+                f"expected {', '.join(rule.expect)}"
             )
         elif isinstance(rule, OspfFullRule):
             passed = await ospf_full(executor, rule.node, rule.iface)

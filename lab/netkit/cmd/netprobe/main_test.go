@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,10 +59,26 @@ func TestUsageErrorsExitTwoAndPrintNothingOnStdout(t *testing.T) {
 		{"udp", "127.0.0.1", "seven"},
 		{"dns", "127.0.0.1"},
 		{"dns", "-n", "9", "127.0.0.1", "srv.nettwin.test"},
+		{"resolve"},
+		{"resolve", "a.test", "b.test"},
+		{"resolve", "-n", "0", "srv.nettwin.test"},
+		{"resolve", "-f", "/no/such/resolv.conf", "srv.nettwin.test"},
 	} {
 		code, out, errOut := runProbe(t, args...)
 		if code != exitUsage || out != "" || errOut == "" {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errOut)
 		}
+	}
+}
+
+func TestResolveReadsTheResolverConfigurationItIsGiven(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(conf, []byte("# no nameserver configured\nsearch nettwin.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := runProbe(t, "resolve", "-f", conf, "files.nettwin.test")
+	want := `{"name":"files.nettwin.test","nameservers":[],"error":"no_nameservers"}`
+	if code != exitSilent || out != want+"\n" {
+		t.Fatalf("exit %d, output %q", code, out)
 	}
 }

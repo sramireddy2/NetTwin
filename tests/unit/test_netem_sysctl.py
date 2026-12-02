@@ -167,7 +167,9 @@ def test_an_untuned_node_keeps_the_id_it_had_before_these_fields_existed() -> No
     # The id of a snapshot is a hash of every configured field. A node with no impairment
     # and default kernel parameters must hash as it did when NodeState had neither field.
     plain = NodeState(running_config="hostname r1")
-    legacy = plain.model_dump(mode="json", exclude={"routes", "qdiscs", "sysctls"})
+    legacy = plain.model_dump(
+        mode="json", exclude={"routes", "qdiscs", "sysctls", "services", "resolver"}
+    )
     legacy_blob = json.dumps({"r1": legacy}, sort_keys=True, separators=(",", ":")).encode()
     assert Snapshot.compute_id({"r1": plain}) == hashlib.sha256(legacy_blob).hexdigest()
     impaired = plain.model_copy(update={"qdiscs": normalise_qdiscs(TC_JSON)})

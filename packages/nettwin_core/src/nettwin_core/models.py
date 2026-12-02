@@ -46,7 +46,8 @@ class RootCause(BaseModel):
     component: str = Field(
         pattern=COMPONENT_PATTERN,
         description="Dotted tag such as ospf.area, ospf.mtu, bgp.network, nft.rule_order, "
-        "link.mtu, link.loss, vlan.access, ip.address, static.route, sysctl.ip_forward",
+        "link.mtu, link.loss, vlan.access, ip.address, static.route, sysctl.ip_forward, "
+        "service.dns, dns.record, dns.resolver",
     )
     summary: str
 
@@ -79,6 +80,10 @@ class NodeState(BaseModel):
     output (volatile fields such as nhid and ifindex removed, management eth0 dropped).
     `qdiscs` lists the interfaces that carry a netem impairment and `sysctls` the tracked
     kernel parameters that are not at their default; both are None on an untuned node.
+    `services` is what the node's service process reports as changed since it started
+    (stopped services, DNS records that differ) and `resolver` the nameservers of a host
+    whose resolver configuration is not the one the topology gives it; both are None on a
+    node that is as it was deployed.
     """
 
     running_config: str = ""
@@ -89,6 +94,8 @@ class NodeState(BaseModel):
     nft: str = ""
     qdiscs: Any = None
     sysctls: Any = None
+    services: Any = None
+    resolver: Any = None
 
 
 class Snapshot(BaseModel):
@@ -105,7 +112,7 @@ class Snapshot(BaseModel):
     #: Fields added after snapshots were first recorded. They are left out of the id while
     #: empty, so a twin with no impairment and default kernel parameters keeps the id it had
     #: before these fields existed and old results stay comparable.
-    OMIT_WHEN_EMPTY: ClassVar[tuple[str, ...]] = ("qdiscs", "sysctls")
+    OMIT_WHEN_EMPTY: ClassVar[tuple[str, ...]] = ("qdiscs", "sysctls", "services", "resolver")
 
     @classmethod
     def compute_id(cls, nodes: dict[str, NodeState]) -> str:

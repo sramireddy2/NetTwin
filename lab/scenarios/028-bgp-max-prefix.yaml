@@ -25,5 +25,10 @@ expected_fix:
         - router bgp 65001
         - " address-family ipv4 unicast"
         - "  no neighbor 203.0.113.2 maximum-prefix"
-expected_failed_rules: [ebgp-r4-isp, corp-to-inet, guest-to-inet, inet-to-srv]
+expected_failed_rules:
+  - ebgp-r4-isp
+  - corp-to-inet
+  - guest-to-inet
+  - inet-to-srv
+  - partner-resolves-files
 probe: {node: r4, cmd: show bgp neighbors 203.0.113.2, absent: "= Established"}

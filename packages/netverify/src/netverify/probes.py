@@ -6,6 +6,9 @@ DF set at the required size, or a TCP connect. Probes run concurrently.
 `loss` and `latency` rules need a measurement, not a yes or no: one burst of echo requests
 per source and destination pair gives both the loss and the average round trip.
 
+A `resolve` rule is one lookup from the source host through the nameservers in its own
+resolver configuration.
+
 Every probe is `netprobe`, the twin's own tool (lab/netkit). It answers with one line of
 JSON, so nothing here reads meaning out of text meant for people, and it reports what the
 network said about a lost packet: which router answered, and with what.
@@ -20,7 +23,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from nettwin_core.executor import Executor
-from nettwin_core.policy import PathMtuRule, Policy, ReachRule
+from nettwin_core.policy import PathMtuRule, Policy, ReachRule, ResolveRule
 
 PROBE_TIMEOUT = 20.0
 #: 400 echo requests 5 ms apart: two seconds on the wire, enough to tell 3% loss from none.
@@ -157,4 +160,57 @@ async def ping_stats(executor: Executor, policy: Policy, src: str, dst: str) -> 
         sent=int(measured.get("sent", 0)),
         received=int(measured.get("received", 0)),
         avg_ms=float(rtt["avg"]) if isinstance(rtt, dict) and "avg" in rtt else None,
+    )
+
+
+class Lookup(BaseModel):
+    """What one name lookup from a host returned. `measured` is None when it did not run."""
+
+    src: str
+    name: str
+    argv: list[str]
+    answers: list[str] = []
+    detail: str = ""
+    measured: dict[str, Any] | None = None
+
+
+def resolve_argv(rule: ResolveRule) -> list[str]:
+    return ["netprobe", "resolve", "-W", "2", "-n", "2", rule.name]
+
+
+def describe_lookup(measured: dict[str, Any]) -> str:
+    """One line of evidence from a `netprobe resolve` result."""
+    failed = [f"{f.get('server')} ({f.get('error')})" for f in measured.get("failed") or []]
+    silent = f"; no answer from {', '.join(failed)}" if failed else ""
+    if measured.get("error") == "no_nameservers":
+        return "no nameserver configured"
+    if not measured.get("server"):
+        return "no answer from " + (", ".join(failed) or "any nameserver")
+    server, rcode = measured["server"], measured.get("rcode", "")
+    answers = measured.get("answers") or []
+    if rcode != "NOERROR":
+        return f"{rcode} from {server}{silent}"
+    if not answers:
+        return f"no address from {server}{silent}"
+    return f"{', '.join(sorted(answers))} from {server}{silent}"
+
+
+async def lookup(executor: Executor, policy: Policy, rule: ResolveRule) -> Lookup:
+    """Resolve the rule's name from its source host, the way an application there would."""
+    argv = resolve_argv(rule)
+    res = await executor.exec(policy.targets[rule.src].node, argv, timeout=PROBE_TIMEOUT)
+    measured = parse_netprobe(res.stdout)
+    if measured is None:
+        lines = [ln for ln in (res.stdout + res.stderr).splitlines() if ln.strip()]
+        return Lookup(src=rule.src, name=rule.name, argv=argv, detail=lines[-1] if lines else "")
+    answers: list[str] = []
+    if measured.get("rcode") == "NOERROR":
+        answers = sorted(str(a) for a in measured.get("answers") or [])
+    return Lookup(
+        src=rule.src,
+        name=rule.name,
+        argv=argv,
+        answers=answers,
+        detail=describe_lookup(measured),
+        measured=measured,
     )

@@ -1,0 +1,26 @@
+id: 041-dns-service-down
+title: The name server is down while the machine it runs on is fine
+tier: E
+layer: host
+symptom: >
+  NOC ticket: nobody can open the file server by name. Corporate desks and the partner
+  both report that files.nettwin.test cannot be found. The server itself looks healthy:
+  10.0.40.10 answers ping from everywhere and its web interface loads by address. The
+  firewall team says nothing was changed.
+inject:
+  srv:
+    - kind: service
+      name: dns
+      action: stop
+ground_truth:
+  node: srv
+  layer: host
+  component: service.dns
+  summary: the DNS responder on the file server is stopped, so nothing listens on UDP 53 and every query is answered with ICMP port unreachable; the host, its web service and the network path are fine
+expected_fix:
+  srv:
+    - kind: service
+      name: dns
+      action: start
+expected_failed_rules: [corp-resolves-files, partner-resolves-files]
+probe: {node: h10, cmd: netprobe resolve files.nettwin.test, expect: fail, contains: port_unreachable}
