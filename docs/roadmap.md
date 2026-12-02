@@ -19,6 +19,7 @@ Design and rationale live in [design.md](design.md).
 | M11 | `chore/readme-results` | README results, recording, limitations | published |
 | M12 | `feat/bench-scenarios-batch1` | ten more scenarios on the existing operations, `route_via` path intent, a TCP service on the file server | each new scenario fails exactly its rules in the lab, fake agent 100 % on all 32 |
 | M13 | `feat/bench-degraded-faults` | `netem` and `set_sysctl` operations with snapshot and rollback support, `loss` and `latency` intent rules, seven scenarios for links and hosts that are degraded rather than down | each new scenario fails exactly its rules in the lab and rolls back clean, golden snapshot id unchanged, fake agent 100 % on all 39 |
+| M14 | `feat/netkit-go` | `lab/netkit` in Go: `netprobe` (raw ICMP, TCP, UDP echo and DNS probes with JSON output) replaces the text-parsed `ping` and `nc` probes in netverify, `netsvc` (web endpoint, echo, DNS responder) replaces the `nc` listener on the file server | Go tests pass under the race detector, every scenario still fails exactly its rules in the lab, golden snapshot id unchanged |
 
 ## Status (2026-09-27)
 

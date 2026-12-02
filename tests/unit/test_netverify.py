@@ -15,7 +15,7 @@ from nettwin_core.settings import Settings
 from netverify.app import NetVerify, diff_snapshots
 from netverify.attest import issue, load_or_create_key, verify
 from netverify.executor import ReadOnlyExecutor, ReadOnlyViolation
-from netverify.probes import parse_ping_summary
+from netverify.probes import describe, parse_netprobe
 from netverify.rules import selected_next_hops
 
 LAB = Path(__file__).resolve().parents[2] / "lab"
@@ -37,10 +37,26 @@ def make_fake(
     hops = {("r3", "10.0.40.0/24"): ["10.0.23.2"], ("r2", "10.0.10.0/24"): ["10.0.23.1"]}
     hops.update(next_hops or {})
 
-    def fail(node: str, argv: Sequence[str]) -> ExecResult:
-        sent = argv[argv.index("-c") + 1]
-        summary = f"{sent} packets transmitted, 0 received, 100% packet loss, time 3000ms"
-        return ExecResult(node, tuple(argv), 1, summary, "", 0)
+    def icmp(node: str, argv: Sequence[str]) -> ExecResult:
+        """What netprobe icmp prints for this burst: one JSON object, exit 0 if answered."""
+        target = argv[-1]
+        sent = int(argv[argv.index("-c") + 1])
+        down = (node, target) in always_blocked | set(blocked)
+        too_big = "-df" in argv and (node, target) in big_dropped
+        # Simulated loss only shows in the 400-packet burst, as a few percent would.
+        dropped = (lost or {}).get((node, target), 0) if sent >= 100 else 0
+        received = 0 if down or too_big else sent - dropped
+        result: dict = {"target": target, "sent": sent, "received": received}
+        result["lost"] = sent - received
+        result["loss_pct"] = round(100 * (sent - received) / sent, 2)
+        if received:
+            avg = (rtt_ms or {}).get((node, target), 0.036)
+            result["rtt_ms"] = {"min": 0.007, "avg": avg, "max": 0.272, "p95": 0.1, "jitter": 0.01}
+        if too_big:
+            result["errors"] = [
+                {"from": "10.0.23.2", "kind": "frag_needed", "mtu": 1400, "count": sent}
+            ]
+        return ExecResult(node, tuple(argv), 0 if received else 1, json.dumps(result), "", 0)
 
     def handler(node: str, argv: Sequence[str]) -> ExecResult | str | None:
         if argv[:2] == ("vtysh", "-c"):
@@ -70,25 +86,10 @@ def make_fake(
             if cmd == "show running-config":
                 return f"hostname {node}\nend\n"
             return ""
-        if argv[0] == "ping":
-            target = argv[-1]
-            if (node, target) in always_blocked | set(blocked):
-                return fail(node, argv)
-            if "-M" in argv and (node, target) in big_dropped:
-                return fail(node, argv)
-            if "-q" in argv:
-                # The burst that loss and latency rules measure with.
-                sent = int(argv[argv.index("-c") + 1])
-                received = sent - (lost or {}).get((node, target), 0)
-                avg = (rtt_ms or {}).get((node, target), 0.036)
-                return (
-                    f"{sent} packets transmitted, {received} received, "
-                    f"{100 * (sent - received) / sent:g}% packet loss, time 1994ms\n"
-                    f"rtt min/avg/max/mdev = 0.007/{avg}/0.272/0.036 ms"
-                )
-            return "2 packets transmitted, 2 received, 0% packet loss"
-        if argv[0] == "nc":
-            return ""
+        if argv[:2] == ("netprobe", "icmp"):
+            return icmp(node, argv)
+        if argv[:2] == ("netprobe", "tcp"):
+            return json.dumps({"target": argv[-2], "port": int(argv[-1]), "open": True})
         if argv[0] == "ip":
             return "[]"
         if argv[0] in ("nft", "bridge"):
@@ -221,20 +222,54 @@ async def test_loss_and_latency_share_one_burst_and_say_what_they_measured(tmp_p
     details = {r.rule_id: r.detail for r in report.rules}
     assert details["corp-to-srv-loss"] == "h10 -> srv lost 11 of 400 pings (2.75%), limit 0.5%"
     assert details["corp-to-srv-latency"] == ("h10 -> srv average round trip 150.2 ms, limit 50 ms")
-    bursts = [argv for node, argv in fake.calls if argv[0] == "ping" and "-q" in argv]
-    assert bursts == [("ping", "-c", "400", "-i", "0.005", "-W", "1", "-q", "10.0.40.10")]
+    bursts = [argv for node, argv in fake.calls if "400" in argv]
+    assert bursts == [("netprobe", "icmp", "-c", "400", "-i", "0.005", "-W", "1", "10.0.40.10")]
 
 
-def test_parse_ping_summary_reads_iputils_and_survives_anything_else() -> None:
-    lossy = (
-        "--- 10.0.40.10 ping statistics ---\n"
-        "400 packets transmitted, 389 received, 2.75% packet loss, time 2052ms\n"
-        "rtt min/avg/max/mdev = 0.007/0.052/6.151/0.311 ms, pipe 16\n"
+async def test_probes_carry_what_netprobe_measured_and_say_it_in_one_line(
+    tmp_path: Path,
+) -> None:
+    app = make_app(tmp_path, make_fake(big_dropped={("h10", "10.0.40.10")}))
+    probes = {p.rule_id: p for p in await app.reachability()}
+    assert probes["corp-to-srv"].ok
+    assert probes["corp-to-srv"].argv == ["netprobe", "icmp", "-c", "2", "-W", "1", "10.0.40.10"]
+    assert probes["corp-to-srv"].detail == "2 of 2 answered, avg 0.036 ms"
+    big = probes["corp-to-srv-mtu"]
+    assert not big.ok and big.argv[2:8] == ["-c", "2", "-W", "1", "-df", "-s"]
+    assert big.detail == "0 of 2 answered, frag_needed mtu 1400 from 10.0.23.2"
+    assert big.measured is not None and big.measured["errors"][0]["mtu"] == 1400
+    web = probes["corp-to-srv-web"]
+    assert web.ok and web.argv == ["netprobe", "tcp", "-W", "2", "10.0.40.10", "80"]
+
+
+def test_describe_and_parse_cover_every_shape_netprobe_prints() -> None:
+    assert parse_netprobe("ping: not json") is None
+    assert parse_netprobe("[1, 2]") is None
+    assert parse_netprobe('{"sent": 2}') == {"sent": 2}
+    refused = {"target": "10.0.40.10", "port": 80, "open": False, "error": "refused"}
+    assert describe(refused) == "port 80 not open: refused"
+    opened = {"target": "10.0.40.10", "port": 80, "open": True, "connect_ms": 0.21}
+    assert describe(opened) == "port 80 open, connected in 0.21 ms"
+    looped = {
+        "sent": 2,
+        "received": 0,
+        "errors": [{"from": "10.0.14.2", "kind": "ttl_exceeded", "count": 2}],
+        "send_errors": [{"kind": "message_too_long", "count": 1}],
+    }
+    assert describe(looped) == (
+        "0 of 2 answered, ttl_exceeded from 10.0.14.2, not sent: message_too_long"
     )
-    assert parse_ping_summary(lossy) == (400, 389, 0.052)
-    dead = "400 packets transmitted, 0 received, +3 errors, 100% packet loss, time 3000ms"
-    assert parse_ping_summary(dead) == (400, 0, None)
-    assert parse_ping_summary("ping: connect: Network is unreachable") == (0, 0, None)
+
+
+async def test_a_probe_that_did_not_run_is_never_a_pass(tmp_path: Path) -> None:
+    # Exit 0 with output that is not netprobe's JSON: the tool is missing or broken.
+    fake = make_fake()
+    fake.script_prefix("h10", ["netprobe", "icmp", "-c", "2"], "sh: netprobe: not found")
+    app = make_app(tmp_path, fake)
+    probes = {p.rule_id: p for p in await app.reachability()}
+    assert not probes["corp-to-srv"].ok
+    assert probes["corp-to-srv"].detail == "sh: netprobe: not found"
+    assert probes["corp-to-srv"].measured is None
 
 
 async def test_wait_converged_reports_missing_and_stability(tmp_path: Path) -> None:

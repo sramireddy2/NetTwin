@@ -29,12 +29,18 @@ run_show_command(node, cmd).
 - Path MTU: from a host, `ping -c 3 -M do -s 1472 10.0.40.10` succeeds only if every hop
   carries 1500 bytes; a smaller working size points at the link whose MTU was lowered. Also
   compare `ip -d link show` on both ends of each transit link.
+  `netprobe icmp -c 2 -df -s 1472 10.0.40.10` runs the same test and answers in JSON,
+  naming the router that could not forward the packet and the MTU it reported
+  (`frag_needed`).
 - Link quality, when the complaint is slowness or intermittent loss rather than an outage:
   `tc -s qdisc show dev eth2` on both ends of every link on the path, hosts and sw1 included.
   A `netem` line is an impairment on what that interface sends (delay, loss) and its
   `dropped` counter is what it discarded. Measure rather than guess: `traceroute -n` shows
   the hop where the round trip jumps, and `ping -c 50 -i 0.2 -q <address>` towards each hop
   in turn shows where loss starts. A few percent of loss rarely shows in five pings.
+  `netprobe icmp -c 50 -i 0.2 <address>` gives the same measurement as JSON (loss, average
+  and 95th-percentile round trip) plus the ICMP errors that came back for lost packets and
+  which router sent each (`ttl_exceeded`, `host_unreachable`, `admin_prohibited`).
 - Host kernel settings, when one host behaves unlike its neighbours on a healthy path:
   `sysctl net.ipv4.icmp_echo_ignore_all` on a host that ignores ping but answers on TCP
   (`nc -z -w 2 10.0.40.10 80`), `sysctl net.ipv4.ip_default_ttl` on a host whose packets

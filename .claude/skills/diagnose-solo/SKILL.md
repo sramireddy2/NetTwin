@@ -30,7 +30,10 @@ truncated when long, and compare both ends of a link before blaming it.
   VLANs, `ip neigh` for a host that cannot reach its gateway. For slowness or intermittent
   loss: `tc -s qdisc show dev eth2` on both ends of each link on the path, hosts and sw1
   included (a `netem` line is a delay or loss impairment), `traceroute -n` for the hop where
-  the round trip jumps, `ping -c 50 -i 0.2 -q <address>` hop by hop for loss.
+  the round trip jumps, `ping -c 50 -i 0.2 -q <address>` hop by hop for loss. `netprobe icmp
+  -c 50 -i 0.2 <address>` (add `-df -s 1472` for the path MTU) answers in JSON and names
+  the router behind each ICMP error: `frag_needed` with the MTU, `ttl_exceeded`,
+  `host_unreachable`.
 - L3: `show ip ospf neighbor` everywhere; for a broken adjacency `show ip ospf interface
   eth1` on both ends (area, timers, passive, MTU) and `show running-config ospfd`;
   `show ip route`, `show ip route 10.0.40.0/24`, `show ip route static`; `show bgp summary`,

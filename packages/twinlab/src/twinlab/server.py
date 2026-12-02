@@ -47,8 +47,10 @@ SHOW_DESCRIPTION = (
     "start with 'show' and run in vtysh (show ip route, show ip ospf neighbor, show bgp "
     "summary, show running-config, ...). Kernel commands are limited to ip/bridge/nft reads, "
     "tc qdisc show (netem delay and loss, drop counters with -s), sysctl net.ipv4.*, ping (-c "
-    "required; up to 10 s of packets, e.g. -c 50 -i 0.2 -q to measure loss), traceroute and "
-    "nc -z. Prefer filtered "
+    "required; up to 10 s of packets, e.g. -c 50 -i 0.2 -q to measure loss), traceroute, "
+    "nc -z, and netprobe icmp|tcp|udp|dns, which answers in JSON: loss, round-trip times and "
+    "the ICMP errors routers sent back (ttl_exceeded, frag_needed with the MTU, unreachable) "
+    "with the address of the router that sent each. Prefer filtered "
     "forms such as 'show ip route 10.0.40.0/24' to keep output short. Examples: "
     + "; ".join(EXAMPLES)
 )

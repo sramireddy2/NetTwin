@@ -817,3 +817,84 @@ The new runs took 27 to 33 s each.
 The in-process `test_fake_agent` lab test, which M12 never got through in one go
 because the laptop slept, also ran to the end this time: all 39 scenarios in one pass of 56
 minutes, every score 100 %.
+
+## The probe and the file server in Go (M14)
+
+Until now the verifier judged reachability by running `ping` and `nc` and reading their exit
+status, and M13's loss and latency rules went further and read numbers out of ping's
+summary line with a regular expression. That works, and it throws away the most useful
+thing the network says about a lost packet: the ICMP error a router sends back. `ping`
+prints it as a line of text for a person; the verifier saw "exit 1".
+
+`lab/netkit` is two small Go programs, standard library only, built into the lab images.
+
+**netprobe** measures one path and answers with one line of JSON.
+
+- `netprobe icmp` sends echo requests over a raw socket. The packets are built and
+  checksummed by hand, DF is set through `IP_MTU_DISCOVER`, and errors are matched to the
+  probe through the IP header and eight bytes that routers quote back. The result carries
+  loss, round-trip statistics (minimum, average, maximum, 95th percentile, jitter) and a
+  list of the errors that came back: `{"from": "10.0.23.2", "kind": "frag_needed", "mtu":
+  1400}` for a path-MTU fault, `ttl_exceeded` from the edge router for the low-TTL host of
+  039.
+- `netprobe tcp` completes a handshake and tells a closed port (`refused`) from a silent
+  one (`timeout`) from an unreachable one.
+- `netprobe udp` sends numbered datagrams to an echo service and reports loss, reordering
+  and round trip; a port nobody listens on comes back as `port_unreachable`.
+- `netprobe dns` asks one server for one name without the system resolver.
+
+Every reach, path-MTU, loss and latency rule now runs netprobe, and each probe's result
+carries what was measured next to the pass or fail. A probe whose output is not netprobe's
+JSON is never a pass, so a missing or broken tool cannot turn a rule green. Agents can run
+it too: it is on the read-only allowlist with the same bounds as ping (at most ten seconds
+of packets, addresses only).
+
+**netsvc** replaces the `nc -lk` listener on `srv`: a web endpoint on TCP 80, echo on TCP
+and UDP 7, and an authoritative DNS responder on UDP 53 that answers for
+`srv.nettwin.test` and `files.nettwin.test`. Nothing in the policy uses UDP or DNS yet;
+they are there for the service faults of the next batch.
+
+Things that needed care:
+
+- Every raw ICMP socket in a network namespace receives every ICMP packet that arrives. The
+  verifier runs several probes from the same host at once, so the 16-bit identifier is not
+  enough to tell their replies apart: each probe puts eight random bytes at the start of its
+  payload and only counts replies that carry them. A test runs four probes of 50 packets
+  concurrently on loopback and checks that each gets exactly its own 50.
+- With DF set, the first oversized packet draws "fragmentation needed" from the router and
+  the kernel caches the path MTU; the second is refused locally (`EMSGSIZE`) and never
+  leaves the host. The result shows both, as an error from the router and as a
+  `message_too_long` send error.
+- The two parsers read bytes off the network, so they are written to fail closed: bad
+  checksums and short packets are rejected, a DNS name that points at itself stops after 16
+  pointers, and a test feeds every truncated prefix of a valid response to the parser.
+- Changing the instrument that judges every rule is a risk of its own. `make check` still
+  runs plain `ping` and `nc` for the same reachability rules, so the old tools and the new
+  one are compared on every lab start, and the image build runs `go vet` and `go test`
+  before it compiles, so the lab cannot be built from code that fails them.
+
+Nothing changed in what is measured: two echo requests a second apart for reachability, two
+at 1472 bytes with DF for the path MTU, one TCP handshake with a two-second limit, 400
+requests 5 ms apart for loss and latency. The server is a process, not network state, so
+the golden snapshot id is still `e4a6c253d114`.
+
+Building the images now pulls the `golang:1.24-alpine` build image once. The host image
+grew from 18.6 to 27.3 MB.
+
+Lab result (2026-12-01), images rebuilt and the lab redeployed, `make check` all passed:
+
+- Smoke tests by hand from the hosts: a clean 400-packet burst, a closed TCP port
+  (`refused`), UDP echo, a UDP port nobody listens on (`port_unreachable`), DNS `NOERROR`
+  and `NXDOMAIN`, the filtered guest path (silent, no error), `ttl_exceeded` from
+  `10.0.14.2` with the TTL of 3 from 039, `frag_needed` with MTU 1400 from `10.0.23.2` plus
+  the local `message_too_long` with a transit MTU lowered, 392 of 400 answered with 3 %
+  loss on a link, and the round trip of a link delayed by 150 ms.
+- `NETTWIN_LAB=1 uv run pytest tests/lab`: 99 tests in 93 minutes, the in-process fake agent
+  over all 39 scenarios included. Every scenario fails exactly its expected rules with the
+  new probes and returns to golden. 97 passed on the first pass. The two that did not,
+  `test_export_bundle` and the symptom test for 038, both stopped on a 10-second timeout
+  while taking a snapshot (`ip -j -4 addr` on `r1`, `vtysh -c "show running-config"` on
+  `r4`), not on a probe. The laptop dropped into standby four times during the run, the
+  first time for five minutes, 40 seconds after it started, which is where
+  `test_export_bundle` was. Both pass when run again on a machine that stays awake.
+- The golden snapshot id is `e4a6c253d114` before and after.

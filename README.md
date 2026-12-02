@@ -6,6 +6,7 @@
 
 [![CI](https://github.com/sramireddy2/NetTwin/actions/workflows/ci.yml/badge.svg)](https://github.com/sramireddy2/NetTwin/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)
 ![FRRouting](https://img.shields.io/badge/FRRouting-10.2-E4572E)
 ![containerlab](https://img.shields.io/badge/containerlab-0.79-0A7BBB)
 ![Docker](https://img.shields.io/badge/Docker-WSL2-2496ED?logo=docker&logoColor=white)
@@ -94,10 +95,11 @@ flowchart TB
 | Part | Built with |
 |---|---|
 | **The twin** | containerlab 0.79 on Docker in WSL2, FRRouting 10.2 (OSPF, BGP), nftables (NAT and filters), Linux bridge VLANs, Alpine Linux hosts |
+| **The probes and services** | Two small Go programs in [lab/netkit](lab/netkit), standard library only. `netprobe` measures a path over raw ICMP, TCP, UDP and DNS and answers in JSON, including which router sent back an ICMP error and why; the verifier's probes all run it. `netsvc` is the file server: a web endpoint, TCP and UDP echo, and a DNS responder. |
 | **The safety boundary** | Two MCP servers written in Python. `twinlab` runs show commands, typed config changes, snapshots, rollback and the export gate; `netverify` checks reachability, route diffs and the intent policy, and signs what passes. It has no write tools at all. |
 | **The agents** | Claude Code subagents and skills (`/diagnose` for the team, `/diagnose-solo` for one agent), run interactively or headless with `claude -p`, plus an Ollama runner that drives local models through the same tools and role files |
 | **The benchmark** | NetBench: 39 scenarios (OSPF, BGP, MTU, addressing, static routes and a routing loop, VLANs, nftables rule order, NAT, a host firewall, a blocked TCP port behind a working ping, a path that works but is the wrong one, a ticket that blames the wrong thing, links that are up but slow or lossy, a router that keeps its sessions up and forwards nothing, a server that ignores ping, two faults at once, and a no-fault control), scored from the twin's state after each run |
-| **Engineering** | Python 3.12+, a uv workspace of four packages, Pydantic, Typer, httpx, pytest, ruff and GitHub Actions |
+| **Engineering** | Python 3.12+, a uv workspace of four packages, Pydantic, Typer, httpx, pytest and ruff; Go 1.24 with `go vet`, `go test -race` and gofmt; GitHub Actions for both |
 
 ## Results
 
@@ -146,7 +148,8 @@ When the verifier passes, the export waits for you: `uv run nettwin approve <exp
 ## What's in the repo
 
 ```text
-lab/        the twin: containerlab topology, golden router configs, intent policy, 39 fault scenarios
+lab/        the twin: containerlab topology, golden router configs, intent policy, 39 fault scenarios,
+            and netkit/, the Go probe and file server its nodes run
 packages/   nettwin_core (shared models), twinlab and netverify (the MCP servers), netbench (harness and scoring)
 .claude/    the agent roles and the /diagnose and /diagnose-solo skills
 results/    every benchmark run, one JSON line each

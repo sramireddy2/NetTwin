@@ -1,5 +1,17 @@
 # End host and switch image: Alpine with iproute2 (bridge, vlan), iputils (ping -M do),
-# iperf3 and curl for reachability probes.
+# iperf3 and curl for reachability probes, plus the twin's own tools built from netkit/:
+# netprobe (measurements as JSON) and netsvc (the file server's services).
+
+# The build fails if the Go code does not vet or its tests do not pass, so an image can
+# only carry tools that were tested. The stage is identical in Dockerfile.frr and is built
+# once.
+FROM golang:1.24-alpine AS netkit
+WORKDIR /src
+COPY netkit/ .
+RUN go vet ./... && go test ./... \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/...
+
 FROM alpine:3.20
 RUN apk add --no-cache iproute2 iputils iperf3 tcpdump curl bash
+COPY --from=netkit /out/netprobe /out/netsvc /usr/local/bin/
 CMD ["sleep", "infinity"]
