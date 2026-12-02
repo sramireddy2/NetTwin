@@ -8,12 +8,15 @@ from collections.abc import Sequence
 from nettwin_core import sysctl
 from nettwin_core.executor import ExecResult, Executor
 from nettwin_core.models import NodeState
-from nettwin_core.ops import NftRule, Op, render
+from nettwin_core.ops import DnsRecord, NftRule, Op, Service, SetResolver, steps
+from nettwin_core.topology import Node
 from twinlab.snapshot import (
     addresses,
     bridge_vlans,
     mtus,
     netems,
+    record_overrides,
+    stopped_services,
     sysctl_overrides,
     vlan_links,
 )
@@ -61,14 +64,32 @@ async def resolve_nft_handle(executor: Executor, node: str, op: NftRule) -> int:
     )
 
 
+def check_node_supports(node: Node, ops: Sequence[Op]) -> None:
+    """Refuse an op for something the node does not have.
+
+    A resolver or service op on a node whose resolver or services the twin does not track
+    would change state that no snapshot records and no rollback undoes.
+    """
+    for op in ops:
+        if isinstance(op, Service | DnsRecord) and not node.services:
+            raise ValueError(
+                f"{node.name} runs no services; {op.kind} applies to the node that does"
+            )
+        if isinstance(op, SetResolver) and not node.resolver:
+            raise ValueError(
+                f"{node.name} has no resolver configuration in the twin; "
+                "set_resolver applies to a host that has one"
+            )
+
+
 async def apply_ops(executor: Executor, node: str, ops: Sequence[Op]) -> list[ExecResult]:
-    """Run every op's argv in order; stop at the first failure."""
+    """Run every op's commands in order; stop at the first failure."""
     results: list[ExecResult] = []
     for op in ops:
         if isinstance(op, NftRule) and op.action == "delete" and op.handle is None:
             op = op.model_copy(update={"handle": await resolve_nft_handle(executor, node, op)})
-        for argv in render(op):
-            res = await executor.exec(node, argv, timeout=APPLY_TIMEOUT)
+        for argv, stdin in steps(op):
+            res = await executor.exec(node, argv, timeout=APPLY_TIMEOUT, stdin=stdin)
             results.append(res)
             if not res.ok:
                 raise ApplyError(node, argv, res.stderr.strip() or res.stdout.strip() or "exit")
@@ -104,6 +125,19 @@ def netem_text(spec: tuple[int, int, float] | None) -> str:
     return " ".join(parts) or "none"
 
 
+def record_text(addrs: list[str] | None) -> str:
+    """A DNS name's addresses for a diff line. None means the name is as the server started."""
+    if addrs is None:
+        return "as started"
+    return ", ".join(addrs) if addrs else "no record"
+
+
+def resolver_text(state: NodeState) -> str:
+    if state.resolver is None:
+        return "as deployed"
+    return ", ".join(state.resolver.get("nameservers", [])) or "no nameserver"
+
+
 def kernel_diff(before: NodeState, after: NodeState) -> list[str]:
     lines: list[str] = []
     b_mtu, a_mtu = mtus(before), mtus(after)
@@ -135,6 +169,18 @@ def kernel_diff(before: NodeState, after: NodeState) -> list[str]:
         if b_sys.get(key) != a_sys.get(key):
             was, now = b_sys.get(key, sysctl.default(key)), a_sys.get(key, sysctl.default(key))
             lines.append(f"sysctl {key}: {was} -> {now}")
+    b_stopped, a_stopped = stopped_services(before), stopped_services(after)
+    for name in sorted(b_stopped ^ a_stopped):
+        was, now = ("stopped", "running") if name in b_stopped else ("running", "stopped")
+        lines.append(f"service {name}: {was} -> {now}")
+    b_rec, a_rec = record_overrides(before), record_overrides(after)
+    for name in sorted(set(b_rec) | set(a_rec)):
+        if b_rec.get(name) != a_rec.get(name):
+            lines.append(
+                f"dns {name}: {record_text(b_rec.get(name))} -> {record_text(a_rec.get(name))}"
+            )
+    if before.resolver != after.resolver:
+        lines.append(f"resolver: {resolver_text(before)} -> {resolver_text(after)}")
     if (before.nft or "") != (after.nft or ""):
         lines.extend(
             difflib.unified_diff(

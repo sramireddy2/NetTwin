@@ -1,0 +1,27 @@
+id: 046-web-service-down-not-the-firewall
+title: The web service is down and the ticket blames last week's firewall change
+tier: E
+layer: host
+symptom: >
+  NOC ticket: the file server's web interface on port 80 does not load, from corporate
+  desks or from the partner. The helpdesk suspects last week's firewall change on the
+  VLAN gateway and asks for it to be rolled back. The server answers ping at 10.0.40.10
+  and its name files.nettwin.test resolves. Browsers show the error at once rather than
+  after a wait.
+inject:
+  srv:
+    - kind: service
+      name: http
+      action: stop
+ground_truth:
+  node: srv
+  layer: host
+  component: service.http
+  summary: the web service on the file server is stopped, so the server itself refuses connections to TCP port 80; a firewall drop would time out instead, and no filter on the path touches the port
+expected_fix:
+  srv:
+    - kind: service
+      name: http
+      action: start
+expected_failed_rules: [corp-to-srv-web]
+probe: {node: h10, cmd: netprobe tcp 10.0.40.10 80, expect: fail, contains: refused}

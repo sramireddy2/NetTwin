@@ -25,6 +25,13 @@ rules:
   - {kind: loss,    id: corp-to-srv-loss,    src: h10, dst: srv, max_loss_pct: 0.5}
   - {kind: latency, id: corp-to-srv-latency, src: h10, dst: srv, max_avg_ms: 50}
 
+  # Name resolution intent: the file server is reached by name, and the name is served by
+  # the file server itself. Each host asks the nameserver in its own resolv.conf, so these
+  # fail for a host pointed at the wrong server, a server that cannot be reached on UDP 53,
+  # a responder that is down, and a record that is wrong, missing or has an address too many.
+  - {kind: resolve, id: corp-resolves-files,    src: h10,  name: files.nettwin.test, expect: [10.0.40.10]}
+  - {kind: resolve, id: partner-resolves-files, src: inet, name: files.nettwin.test, expect: [10.0.40.10]}
+
   # Control plane intent
   - {kind: ospf_full, id: ospf-r1-eth1, node: r1, iface: eth1}
   - {kind: ospf_full, id: ospf-r1-eth2, node: r1, iface: eth2}

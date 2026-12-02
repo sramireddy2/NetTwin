@@ -48,9 +48,13 @@ SHOW_DESCRIPTION = (
     "summary, show running-config, ...). Kernel commands are limited to ip/bridge/nft reads, "
     "tc qdisc show (netem delay and loss, drop counters with -s), sysctl net.ipv4.*, ping (-c "
     "required; up to 10 s of packets, e.g. -c 50 -i 0.2 -q to measure loss), traceroute, "
-    "nc -z, and netprobe icmp|tcp|udp|dns, which answers in JSON: loss, round-trip times and "
-    "the ICMP errors routers sent back (ttl_exceeded, frag_needed with the MTU, unreachable) "
-    "with the address of the router that sent each. Prefer filtered "
+    "nc -z, and netprobe icmp|tcp|udp|dns|resolve, which answers in JSON: loss, round-trip "
+    "times and the ICMP errors routers sent back (ttl_exceeded, frag_needed with the MTU, "
+    "unreachable) with the address of the router that sent each; netprobe resolve NAME looks "
+    "a name up through the host's own /etc/resolv.conf and netprobe dns SERVER NAME asks one "
+    "server. For services: cat /etc/resolv.conf, ss -lntu (listening sockets) and, on the "
+    "node that runs the services, netsvc ctl status (each service running or stopped, the "
+    "DNS records, and what was changed since the server started). Prefer filtered "
     "forms such as 'show ip route 10.0.40.0/24' to keep output short. Examples: "
     + "; ".join(EXAMPLES)
 )
@@ -66,7 +70,10 @@ APPLY_DESCRIPTION = (
     "{iface, action set|clear, delay_ms, jitter_ms, loss_pct} (delay and loss on what an "
     "interface sends; clear removes it), set_sysctl {key, value} (net.ipv4.ip_forward, "
     "net.ipv4.ip_default_ttl, net.ipv4.icmp_echo_ignore_all, "
-    "net.ipv4.conf.<iface>.forwarding). The server "
+    "net.ipv4.conf.<iface>.forwarding), service {name dns|http|echo, action start|stop} and "
+    "dns_record {name, action set|delete, addresses} on the node that runs the services "
+    "(set gives the name exactly those addresses), set_resolver {nameservers} on a host "
+    "(the nameserver lines of its resolv.conf). The server "
     "snapshots before and after, rolls back automatically if any op fails, and returns the "
     "change id plus the running-config and kernel diff it produced."
 )

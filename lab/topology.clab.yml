@@ -9,6 +9,10 @@
 #   sw1 ---- r3 ---- r1 ---- r2 ---- srv
 #   |  \      \______________/
 #  h10  h20   (r3 dual-homed to r1 and r2, OSPF area 1; core is area 0)
+#
+# Two labels describe what a node is meant to be, beyond its role, and the twin reads them:
+#   resolver: the nameserver(s) the host asks; its setup.sh writes the same into resolv.conf
+#   services: netsvc on the node that runs the file server's services (web, echo, DNS)
 name: nettwin
 
 topology:
@@ -85,7 +89,7 @@ topology:
     h10:
       kind: linux
       image: nettwin/host:dev
-      labels: { role: host }
+      labels: { role: host, resolver: 10.0.40.10 }
       binds:
         - configs/h10/setup.sh:/setup.sh:ro
       exec: ["sh /setup.sh"]
@@ -99,14 +103,14 @@ topology:
     srv:
       kind: linux
       image: nettwin/host:dev
-      labels: { role: host }
+      labels: { role: host, services: netsvc }
       binds:
         - configs/srv/setup.sh:/setup.sh:ro
       exec: ["sh /setup.sh"]
     inet:
       kind: linux
       image: nettwin/host:dev
-      labels: { role: host }
+      labels: { role: host, resolver: 10.0.40.10 }
       binds:
         - configs/inet/setup.sh:/setup.sh:ro
       exec: ["sh /setup.sh"]

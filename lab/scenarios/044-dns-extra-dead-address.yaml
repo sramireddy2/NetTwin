@@ -1,0 +1,27 @@
+id: 044-dns-extra-dead-address
+title: A second, dead address on the file server's name makes it fail every other time
+tier: E
+layer: host
+symptom: >
+  NOC ticket: opening the file server by name works on some attempts and hangs on
+  others, with no pattern users can see; retrying usually gets through. It happens from
+  corporate desks and from the partner. By address the server never fails: 10.0.40.10
+  answers every ping, no loss is measured on the path, and its web interface always
+  loads. The server team added capacity planning entries to DNS yesterday.
+inject:
+  srv:
+    - kind: dns_record
+      name: files.nettwin.test
+      addresses: [10.0.40.10, 10.0.40.11]
+ground_truth:
+  node: srv
+  layer: host
+  component: dns.record
+  summary: files.nettwin.test carries two address records on the file server's DNS responder, the right one and 10.0.40.11, which no host has; clients pick either, so about half the connections go nowhere
+expected_fix:
+  srv:
+    - kind: dns_record
+      name: files.nettwin.test
+      addresses: [10.0.40.10]
+expected_failed_rules: [corp-resolves-files, partner-resolves-files]
+probe: {node: h10, cmd: netprobe resolve files.nettwin.test, expect: ok, contains: 10.0.40.11}

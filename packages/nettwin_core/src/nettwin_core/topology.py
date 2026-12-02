@@ -5,6 +5,7 @@ The parsed topology backs the `lab://topology` resource and the static `no_spof`
 
 from __future__ import annotations
 
+import ipaddress
 from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
@@ -19,6 +20,11 @@ class Node(BaseModel):
     kind: str = "linux"
     image: str | None = None
     role: str = "linux"
+    #: The nameservers this node is meant to use, from its `resolver` label. Empty for a
+    #: node whose name resolution is not part of the twin.
+    resolver: list[str] = Field(default_factory=list)
+    #: True for a node that runs the twin's service process (label `services: netsvc`).
+    services: bool = False
 
 
 class Link(BaseModel):
@@ -99,6 +105,19 @@ def _endpoint(raw: Any) -> tuple[str, str]:
     raise ValueError(f"bad endpoint {raw!r}")
 
 
+def _resolver_label(node: str, raw: Any) -> list[str]:
+    """`resolver: 10.0.40.10` or a comma-separated list of up to three addresses."""
+    if raw is None or str(raw).strip() == "":
+        return []
+    try:
+        servers = [str(ipaddress.IPv4Address(part.strip())) for part in str(raw).split(",")]
+    except ValueError as exc:
+        raise ValueError(f"node {node}: bad resolver label {raw!r}: {exc}") from exc
+    if len(servers) > 3:
+        raise ValueError(f"node {node}: a resolver takes at most three nameservers")
+    return servers
+
+
 def parse_topology(data: dict[str, Any]) -> Topology:
     topo = data.get("topology") or {}
     kinds = topo.get("kinds") or {}
@@ -113,6 +132,8 @@ def parse_topology(data: dict[str, Any]) -> Topology:
             kind=kind,
             image=spec.get("image", kind_defaults.get("image")),
             role=str(labels.get("role", kind)),
+            resolver=_resolver_label(name, labels.get("resolver")),
+            services=str(labels.get("services", "")) == "netsvc",
         )
     links: list[Link] = []
     for raw in topo.get("links") or []:

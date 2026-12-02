@@ -21,7 +21,7 @@ from nettwin_core.scenario import Scenario, load_scenarios
 from nettwin_core.settings import Settings
 from nettwin_core.topology import Topology, load_topology
 from twinlab import allowlist
-from twinlab.apply import ApplyError, apply_ops, describe_change
+from twinlab.apply import ApplyError, apply_ops, check_node_supports, describe_change
 from twinlab.changes import ChangeStore
 from twinlab.export import ExportBundle, ExportStore, new_bundle, validate
 from twinlab.snapshot import SnapshotStore, capture, flush_route_caches, restore
@@ -103,6 +103,7 @@ class TwinLab:
         self.require_node(node)
         if not ops:
             raise ValueError("apply needs at least one op")
+        check_node_supports(self.topology.nodes[node], ops)
         async with self.write_lock:
             before = await self.snapshot()
             try:
@@ -178,10 +179,11 @@ class TwinLab:
     async def inject(self, scenario_id: str) -> dict[str, Any]:
         """Plant a NetBench fault. Only reachable through the token-protected admin route."""
         scenario = self.scenario(scenario_id)
+        for node, ops in scenario.inject.items():
+            check_node_supports(self.topology.nodes[self.require_node(node)], ops)
         async with self.write_lock:
             before = await self.snapshot()
             for node, ops in scenario.inject.items():
-                self.require_node(node)
                 await apply_ops(self.executor, node, ops)
             after = await self.snapshot()
         self.last_injection = {

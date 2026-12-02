@@ -14,6 +14,7 @@ netprobe icmp [-c 3] [-i 1] [-W 1] [-s 56] [-df] [-t 0] ADDRESS
 netprobe tcp  [-W 2] ADDRESS PORT
 netprobe udp  [-c 5] [-i 0.2] [-W 1] [-s 32] ADDRESS PORT
 netprobe dns  [-W 2] [-p 53] [-n 2] SERVER NAME
+netprobe resolve [-W 2] [-n 2] NAME
 ```
 
 Exit status 0 means the target answered, 1 that it did not, 2 that the probe could not run.
@@ -49,6 +50,11 @@ How it works:
   connection, so the burst stops at the first one.
 - **DNS** queries are encoded and decoded in `internal/dnsmsg`, without the system resolver,
   so the answer is about that one server and the path to it.
+- `resolve` is the other half: it reads the nameserver lines of the host's own
+  `/etc/resolv.conf` and asks those servers in order, as a stub resolver does. A server that
+  stays silent or cannot be reached is passed over and listed under `failed`; the first one
+  that answers is believed, "no such name" included. So `dns` tests a server and `resolve`
+  tests what an application on this host would get.
 - One event loop (`internal/probe/burst.go`) drives every burst: a ticker to send, a
   channel of arrivals from the reading goroutine, a deadline after the last request.
 
@@ -60,6 +66,32 @@ and an authoritative DNS responder on UDP 53 for the names given with `-a`.
 ```sh
 netsvc -a srv.nettwin.test=10.0.40.10 -a files.nettwin.test=10.0.40.10
 ```
+
+While it runs, the same binary changes it over a Unix socket (`/run/netsvc.sock`, owner
+only):
+
+```sh
+netsvc ctl status                                   # services, records, and what was changed
+netsvc ctl stop dns                                 # also: start; services are dns, http, echo
+netsvc ctl record set files.nettwin.test 10.0.40.11 # give a name exactly these addresses
+netsvc ctl record del files.nettwin.test            # the name now answers NXDOMAIN
+netsvc ctl record reset files.nettwin.test          # back to what the server was started with
+netsvc ctl reset                                    # everything back
+```
+
+```console
+$ netsvc ctl stop dns
+{"services":{"dns":"stopped","echo":"running","http":"running"},"records":{"files.nettwin.test":["10.0.40.10"],"srv.nettwin.test":["10.0.40.10"]},"changed":{"stopped":["dns"]}}
+```
+
+Stopping a service closes its sockets, so the network sees what it would see from a daemon
+that is down: a refused TCP connection, ICMP "port unreachable" for UDP. Every command
+prints the state afterwards; `changed` lists what differs from the way the server was
+started and is absent when nothing does. That is what a snapshot of the twin records, so a
+stopped service or an edited record is rolled back like any other change. The protocol is
+one line of JSON each way (`internal/svc/control.go`), requests are handled one at a time,
+and a start that cannot bind its port fails with the reason instead of reporting a service
+as running.
 
 All listeners are opened before any service starts, so a port already in use fails the
 start. `SIGTERM` stops accepting and lets requests in flight finish. The TCP echo service

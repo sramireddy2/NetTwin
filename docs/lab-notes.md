@@ -898,3 +898,111 @@ Lab result (2026-12-01), images rebuilt and the lab redeployed, `make check` all
   first time for five minutes, 40 seconds after it started, which is where
   `test_export_bundle` was. Both pass when run again on a machine that stays awake.
 - The golden snapshot id is `e4a6c253d114` before and after.
+
+## Services: a healthy network with something wrong on top of it (M15)
+
+Every fault so far was in the network: a link, a route, a filter, a kernel setting. A large
+share of real tickets are not. The path is fine and the thing at the end of it is not: the
+name server is down, a record is stale, one desk asks the wrong resolver, the web service
+stopped and the ticket blames last week's firewall change. M15 adds that layer.
+
+| Scenario | What is planted | Rules that fail |
+|---|---|---|
+| 040 | r3 drops UDP from the file server's port 53, so queries arrive and answers never return | corp-resolves-files |
+| 041 | the DNS responder on srv is stopped | corp-resolves-files, partner-resolves-files |
+| 042 | `files.nettwin.test` points at 10.0.40.11, which no host has | both resolve rules |
+| 043 | `files.nettwin.test` is deleted; the server still answers for its other name | both resolve rules |
+| 044 | `files.nettwin.test` has the right address and a dead one, so it fails every other time | both resolve rules |
+| 045 | h10's resolv.conf names 10.0.40.53, which no host has | corp-resolves-files |
+| 046 | the web service on srv is stopped; the ticket asks for a firewall rollback | corp-to-srv-web |
+
+What it took:
+
+- **A service that can be broken and put back.** A stopped daemon is not kernel state, so
+  there was nothing for a snapshot to read or a rollback to write. `netsvc` now takes
+  commands over a Unix socket while it runs (`netsvc ctl stop dns`, `record set`, `record
+  del`, `reset`). Stopping a service closes its sockets, so the network sees what it sees
+  from a daemon that is down: TCP is refused, UDP draws ICMP "port unreachable". That
+  difference is the point of 046: a filter that drops port 80 makes `netprobe tcp` time
+  out, a stopped service makes it answer `refused` at once.
+- **State as "what differs from the start".** `netsvc ctl status` lists the services and
+  records and, under `changed`, only what is not the way the server was started. A snapshot
+  keeps that part. Restoring asks the server to start, stop, set or delete until the
+  difference is the one in the target snapshot, and to `record reset` a name that the
+  target does not mention, because only the server knows what it started with.
+- **The golden snapshot id did not change**, for the same reason as in M13: the two new
+  fields (`services`, `resolver`) are left out of the hash while they are empty, and they
+  are empty on a twin that is as deployed. For the resolver the baseline has to live
+  somewhere Python can read it, so each host that resolves names carries a `resolver` label
+  in the topology file and its `setup.sh` writes the same address into resolv.conf. A unit
+  test compares the two, so they cannot drift apart unnoticed.
+- **resolv.conf cannot be replaced, only rewritten.** The container runtime bind-mounts the
+  file, so a rename over it fails. `set_resolver` writes it in place with `tee` and the
+  text on standard input. Operations could only be argv lists until now; they gained an
+  optional stdin (`ops.steps`) rather than a shell.
+- **Operations that would change untracked state are refused.** `set_resolver` on a router
+  would rewrite a file no snapshot reads and no rollback restores. `apply_config` and the
+  injector reject a service or resolver operation on a node that does not declare one,
+  before anything runs.
+- **One rule for the whole lookup.** `resolve(src, name, expect)` runs `netprobe resolve`
+  on the host, which reads that host's own resolv.conf and asks the servers in order like a
+  stub resolver. So one rule fails for a wrong resolver, a blocked port 53, a stopped
+  responder and a wrong record, and its detail says which: `no answer from 10.0.40.53
+  (timeout)`, `no answer from 10.0.40.10 (port_unreachable)`, `NXDOMAIN from 10.0.40.10`,
+  `10.0.40.11 from 10.0.40.10`. The expected addresses are an exact set. A name with one
+  address too many resolves, and a client that picks the dead one hangs; a rule that only
+  checked "the right address is among them" would pass 044.
+- **Two vantage points localise the fault.** The corporate host and the partner host both
+  resolve the name, over different paths. A fault on the server fails both rules; a fault
+  on r3 or on h10 fails only the corporate one. That is the first thing an engineer would
+  check and the policy now says it.
+- **`make check` gained two lines** that resolve the name with busybox `nslookup`, a
+  resolver nobody here wrote, next to the plain `ping` and `nc` lines that shadow the
+  reachability rules.
+
+Adding two rules changed what older scenarios fail. A host that cannot reach the file
+server cannot ask it for a name either, so 15 of the first 39 scenarios gained one or both
+resolve rules in their expected list: 011 and 037 both; 015, 018, 025, 026 and 030 the
+corporate one; 006, 009, 013, 014, 021, 027, 028 and 036 the partner one. These were found
+by injecting each scenario in the lab, not by reasoning, and they line up exactly with the
+scenarios whose ping to the server already failed, with one exception that is correct: 038
+(the server ignores ping) still resolves, because DNS is not ICMP.
+
+h20, the guest host, keeps the container runtime's resolver and has no label: by policy it
+cannot reach the file server at all, so there is no name service for it to lose.
+
+The agents: the policy investigator now also covers what sits behind a reachable address
+(listening services, DNS records, a host's resolver), the change agent has the three new
+operations, and both skills list the new component tags (`service.dns`, `service.http`,
+`dns.record`, `dns.resolver`). Four read commands were added to the allowlist:
+`netprobe resolve NAME`, `cat /etc/resolv.conf`, `netsvc ctl status` and `ss -lntu`.
+`netprobe resolve` takes a `-f FILE` flag for its tests; the allowlist refuses it, so an
+agent cannot point the probe at another file.
+
+Lab result (2026-12-02), images rebuilt and the lab redeployed, `make check` all passed with
+the two `nslookup` lines:
+
+- By hand on the file server and from the hosts: every `netsvc ctl` command. With the DNS
+  responder stopped, `netprobe resolve` reports `port_unreachable` from 10.0.40.10; with the
+  record deleted, `NXDOMAIN`; with the web service stopped, `netprobe tcp` to port 80 is
+  `refused`; with h10 pointed at 10.0.40.53, a timeout. Running the server's `setup.sh`
+  again puts services and records back without restarting the process.
+- Each of 040 to 046 injected alone: fails exactly the rules in its file and nothing else,
+  then rolls back to golden, 21 to 26 s each.
+- `NETTWIN_LAB=1 uv run pytest tests/lab`: 114 tests in 98 minutes, all passed on the first
+  pass, the in-process fake agent over all 46 scenarios included. Every scenario, old and
+  new, fails exactly its expected rules and returns to golden. The round-trip test stops a
+  service, edits two records and changes a resolver, rolls back to golden, then rolls
+  forward to the broken snapshot again, so restore is exercised in both directions. The
+  laptop stayed awake for the whole run this time, and nothing timed out.
+- The golden snapshot id is `e4a6c253d114` before and after.
+
+Fake agent, `uv run netbench run --runner fake --matrix v0` resumed over the seven new
+scenarios (servers in bench mode, the earlier 39 runs kept):
+
+| Config | Runs | Root cause | Fix correct | Verified | No collateral | Minimal | Errors | Mean s | Golden |
+|---|---|---|---|---|---|---|---|---|---|
+| fake | 46 | 100% | 100% | 100% | 100% | 100% | 0 | 30 | 100% |
+
+The new runs took 24 to 28 s each. No model has been run on 040 to 046 yet; like 023 to
+039 they belong in a new matrix, because the role files and skills changed with them.

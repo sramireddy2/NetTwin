@@ -135,8 +135,10 @@ class FakeExecutor:
 
     Lookup order: exact (node, argv) match, then longest scripted prefix, then handlers in
     registration order. Unknown commands return exit 127 so tests fail loudly, with one
-    exception: the two snapshot reads for impairments and kernel parameters answer as an
-    untuned node would, so a test only scripts them when it is about them.
+    exception: the snapshot reads for impairments, kernel parameters, services and the
+    resolver answer as an untouched node would, so a test only scripts them when it is
+    about them. (The fake does not know which nameservers a host is meant to have, so its
+    resolv.conf is empty.)
     """
 
     @staticmethod
@@ -144,6 +146,10 @@ class FakeExecutor:
         if argv == ("tc", "-j", "qdisc", "show"):
             return "[]"
         if argv[:1] == ("sysctl",) and "-w" not in argv:
+            return ""
+        if argv == ("netsvc", "ctl", "status"):
+            return '{"services":{},"records":{}}'
+        if argv == ("cat", "/etc/resolv.conf"):
             return ""
         return None
 

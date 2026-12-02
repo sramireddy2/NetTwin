@@ -96,7 +96,11 @@ _NETPROBE_FLAGS: dict[str, dict[str, tuple[int, int] | str | None]] = {
     "tcp": {"-W": (1, 5)},
     "udp": {"-c": (1, 400), "-i": "interval", "-W": (1, 3), "-s": (12, 9000)},
     "dns": {"-W": (1, 5), "-p": (1, 65535), "-n": (1, 5)},
+    "resolve": {"-W": (1, 5), "-n": (1, 5)},
 }
+#: Files that may be read whole. A host's resolver configuration is state the twin tracks.
+_READABLE_FILES = frozenset({"/etc/resolv.conf"})
+_SS_FLAGS_RE = re.compile(r"^-[ltun4]{1,5}$")
 #: Default count and interval of each burst probe, for the ten-second bound.
 _NETPROBE_BURST = {"icmp": (3, 1.0), "udp": (5, 0.2)}
 _SYSCTL_PER_IFACE_RE = re.compile(r"^net\.ipv4\.(conf|neigh)\.(.+)\.([a-z0-9_]+)$")
@@ -126,6 +130,10 @@ EXAMPLES = (
     "netprobe tcp 10.0.40.10 80",
     "netprobe udp 10.0.40.10 7",
     "netprobe dns 10.0.40.10 srv.nettwin.test",
+    "netprobe resolve files.nettwin.test",
+    "cat /etc/resolv.conf",
+    "netsvc ctl status",
+    "ss -lntu",
 )
 
 
@@ -330,15 +338,16 @@ def _port(token: str) -> None:
 
 
 def _check_netprobe(argv: list[str]) -> None:
-    """netprobe icmp|tcp|udp|dns: the twin's own probe, which answers in JSON.
+    """netprobe icmp|tcp|udp|dns|resolve: the twin's own probe, which answers in JSON.
 
     The bounds are the ones ping and nc have here: a burst lasts at most ten seconds and
-    targets are addresses, never names (except the name a DNS probe asks about).
+    targets are addresses, never names (except the name a DNS probe asks about). `resolve`
+    reads the host's own resolver configuration and no other file.
     """
     kind = argv[1] if len(argv) > 1 else ""
     flags = _NETPROBE_FLAGS.get(kind)
     if flags is None:
-        raise _deny("netprobe: the probe is one of icmp, tcp, udp, dns")
+        raise _deny("netprobe: the probe is one of icmp, tcp, udp, dns, resolve")
     count, interval = _NETPROBE_BURST.get(kind, (1, 0.0))
     positional: list[str] = []
     i = 2
@@ -380,10 +389,33 @@ def _check_netprobe(argv: list[str]) -> None:
             raise _deny(f"netprobe {kind}: a target address and a port")
         _target(positional[0])
         _port(positional[1])
+    elif kind == "resolve":
+        if len(positional) != 1 or not _DNS_NAME_RE.match(positional[0]):
+            raise _deny("netprobe resolve: exactly one name to look up")
     else:
         if len(positional) != 2 or not _DNS_NAME_RE.match(positional[1]):
             raise _deny("netprobe dns: a server address and a name to look up")
         _target(positional[0])
+
+
+def _check_cat(argv: list[str]) -> None:
+    if len(argv) != 2 or argv[1] not in _READABLE_FILES:
+        raise _deny("cat: only " + ", ".join(sorted(_READABLE_FILES)) + " may be read")
+
+
+def _check_netsvc(argv: list[str]) -> None:
+    """netsvc ctl status: what the file server's services and DNS records are right now."""
+    if argv[1:] != ["ctl", "status"]:
+        raise _deny("netsvc: only 'netsvc ctl status' is allowed")
+
+
+def _check_ss(argv: list[str]) -> None:
+    """ss -lntu: listening sockets, numeric. Nothing that filters, kills or follows."""
+    flags = argv[1:]
+    if not flags or not all(_SS_FLAGS_RE.match(f) for f in flags):
+        raise _deny("ss: only the flags l, t, u, n and 4 are allowed, as in 'ss -lntu'")
+    if "l" not in "".join(flags):
+        raise _deny("ss: only listening sockets may be listed (-l)")
 
 
 _KERNEL_CHECKS = {
@@ -395,6 +427,9 @@ _KERNEL_CHECKS = {
     "nc": (_check_nc, PROBE_TIMEOUT),
     "tc": (_check_tc, KERNEL_TIMEOUT),
     "netprobe": (_check_netprobe, PROBE_TIMEOUT),
+    "cat": (_check_cat, KERNEL_TIMEOUT),
+    "netsvc": (_check_netsvc, KERNEL_TIMEOUT),
+    "ss": (_check_ss, KERNEL_TIMEOUT),
     "sysctl": (_check_sysctl, KERNEL_TIMEOUT),
 }
 

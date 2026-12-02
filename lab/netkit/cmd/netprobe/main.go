@@ -4,6 +4,10 @@
 //	netprobe tcp  [-W 2] ADDRESS PORT
 //	netprobe udp  [-c 5] [-i 0.2] [-W 1] [-s 32] ADDRESS PORT
 //	netprobe dns  [-W 2] [-p 53] [-n 2] SERVER NAME
+//	netprobe resolve [-W 2] [-n 2] NAME
+//
+// dns asks the one server it is given; resolve asks the servers this host is configured
+// with, in /etc/resolv.conf, the way an application on it would.
 //
 // Flags mirror ping where they can. The exit status is 0 when the target answered, 1 when
 // it did not, and 2 when the probe itself could not run.
@@ -40,7 +44,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: netprobe icmp|tcp|udp|dns [flags] TARGET ...")
+		fmt.Fprintln(stderr, "usage: netprobe icmp|tcp|udp|dns|resolve [flags] TARGET ...")
 		return exitUsage
 	}
 	var (
@@ -57,8 +61,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		result, answered, err = runUDP(ctx, args[1:], stderr)
 	case "dns":
 		result, answered, err = runDNS(ctx, args[1:], stderr)
+	case "resolve":
+		result, answered, err = runResolve(ctx, args[1:], stderr)
 	default:
-		err = fmt.Errorf("unknown probe %q: want icmp, tcp, udp or dns", args[0])
+		err = fmt.Errorf("unknown probe %q: want icmp, tcp, udp, dns or resolve", args[0])
 	}
 	if err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -199,5 +205,32 @@ func runDNS(ctx context.Context, args []string, stderr io.Writer) (any, bool, er
 		return nil, false, errors.New("dns: port 1-65535, tries 1-5, a positive wait")
 	}
 	res := probe.DNSQuery(ctx, netip.AddrPortFrom(server, uint16(*port)), fs.Arg(1), seconds(*wait), *tries)
+	return res, res.Resolved(), nil
+}
+
+func runResolve(ctx context.Context, args []string, stderr io.Writer) (any, bool, error) {
+	fs := newFlags("resolve", stderr)
+	wait := fs.Float64("W", 2, "seconds to wait for each answer")
+	tries := fs.Int("n", 2, "times to ask each server before moving on")
+	conf := fs.String("f", "/etc/resolv.conf", "resolver configuration to read")
+	if err := fs.Parse(args); err != nil {
+		return nil, false, err
+	}
+	if fs.NArg() != 1 {
+		return nil, false, errors.New("resolve takes exactly one name")
+	}
+	if *tries < 1 || *tries > 5 || *wait <= 0 {
+		return nil, false, errors.New("resolve: tries 1-5, a positive wait")
+	}
+	file, err := os.Open(*conf)
+	if err != nil {
+		return nil, false, err
+	}
+	defer file.Close()
+	var servers []netip.AddrPort
+	for _, addr := range probe.ParseResolvConf(file) {
+		servers = append(servers, netip.AddrPortFrom(addr, 53))
+	}
+	res := probe.Resolve(ctx, servers, fs.Arg(0), seconds(*wait), *tries)
 	return res, res.Resolved(), nil
 }

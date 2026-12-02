@@ -39,7 +39,7 @@ class Probe(BaseModel):
 class Scenario(BaseModel):
     id: str = Field(pattern=SCENARIO_ID_PATTERN)
     title: str
-    tier: Literal["A", "B", "C", "D", "stretch", "control"]
+    tier: Literal["A", "B", "C", "D", "E", "stretch", "control"]
     layer: Layer
     symptom: str
     inject: dict[str, list[Op]]

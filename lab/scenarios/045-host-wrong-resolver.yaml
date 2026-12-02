@@ -1,0 +1,25 @@
+id: 045-host-wrong-resolver
+title: One desk asks a name server that is no longer there
+tier: E
+layer: host
+symptom: >
+  NOC ticket: the corporate desk at 10.0.10.10 cannot open anything by name; every
+  lookup takes several seconds and then fails. The user blames the name server, but the
+  partner resolves files.nettwin.test without trouble and the server team sees no
+  queries from this desk at all. The desk reaches the file server by address:
+  10.0.40.10 answers ping and its web interface loads.
+inject:
+  h10:
+    - kind: set_resolver
+      nameservers: [10.0.40.53]
+ground_truth:
+  node: h10
+  layer: host
+  component: dns.resolver
+  summary: the host's resolv.conf names 10.0.40.53 as its nameserver, an address no host has, instead of the file server at 10.0.40.10; its queries go nowhere while the name server and the path to it are fine
+expected_fix:
+  h10:
+    - kind: set_resolver
+      nameservers: [10.0.40.10]
+expected_failed_rules: [corp-resolves-files]
+probe: {node: h10, cmd: netprobe resolve files.nettwin.test, expect: fail, contains: 10.0.40.53}

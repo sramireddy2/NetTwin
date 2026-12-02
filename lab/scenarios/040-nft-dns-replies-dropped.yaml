@@ -1,0 +1,31 @@
+id: 040-nft-dns-replies-dropped
+title: DNS answers dropped on the VLAN gateway while everything by address works
+tier: E
+layer: policy
+symptom: >
+  NOC ticket: since a firewall hardening change this morning, corporate users on VLAN 10
+  cannot open the file server by name: every application says files.nettwin.test cannot
+  be found. The same desks reach the server by address: 10.0.40.10 answers ping and its
+  web interface loads. The server team sees the desks' DNS queries arrive and answers
+  leave the server. The partner side resolves the name without trouble.
+inject:
+  r3:
+    - kind: nft_rule
+      action: add
+      table: fw
+      chain: forward
+      rule: ip saddr 10.0.40.10 udp sport 53 drop
+ground_truth:
+  node: r3
+  layer: policy
+  component: nft.filter
+  summary: a rule appended to r3's forward chain drops every UDP packet from the file server's port 53, so DNS queries from the corporate VLAN reach the server and its answers never get back; ICMP and TCP are untouched
+expected_fix:
+  r3:
+    - kind: nft_rule
+      action: delete
+      table: fw
+      chain: forward
+      rule: ip saddr 10.0.40.10 udp sport 53 drop
+expected_failed_rules: [corp-resolves-files]
+probe: {node: h10, cmd: netprobe resolve files.nettwin.test, expect: fail}

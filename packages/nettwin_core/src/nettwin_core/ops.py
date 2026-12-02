@@ -1,15 +1,16 @@
 """Typed configuration operations for the twin.
 
 Every mutation of the twin (an agent's fix, an injected fault, a scenario's expected fix)
-is a list of these operations. pydantic validates them and :func:`render` turns them into
-argv lists to run inside a node's container. Nothing here ever produces a shell string.
+is a list of these operations. pydantic validates them and :func:`steps` turns them into
+argv lists to run inside a node's container, one of them with text on its standard input.
+Nothing here ever produces a shell string.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
 
@@ -20,6 +21,12 @@ IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
 IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _NFT_FORBIDDEN_RE = re.compile(r"[;\"'`$\\#]")
+#: A host name as the twin's DNS responder accepts it: dotted labels of letters, digits,
+#: hyphens and underscores.
+DNS_NAME_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9_-]{1,63}(?:\.[a-z0-9_-]{1,63})*$")
+RESOLV_CONF = "/etc/resolv.conf"
+MAX_NAMESERVERS = 3
+MAX_RECORD_ADDRESSES = 8
 
 
 def _iface(value: str) -> str:
@@ -228,8 +235,88 @@ class SetSysctl(BaseModel):
         return self
 
 
+def _ipv4_list(values: list[str], what: str) -> list[str]:
+    try:
+        cleaned = [str(ipaddress.IPv4Address(v)) for v in values]
+    except ValueError as exc:
+        raise ValueError(f"{what} must be IPv4 addresses: {exc}") from exc
+    if len(set(cleaned)) != len(cleaned):
+        raise ValueError(f"{what} lists an address twice")
+    return cleaned
+
+
+class Service(BaseModel):
+    """Stop or start one of the services of the node that runs them (the file server).
+
+    The services are the DNS responder on UDP 53, the web endpoint on TCP 80 and echo on
+    TCP and UDP 7. A stopped service closes its port: TCP connections are refused and UDP
+    datagrams draw ICMP "port unreachable", as they would from a daemon that is down.
+    """
+
+    kind: Literal["service"] = "service"
+    name: Literal["dns", "http", "echo"]
+    action: Literal["start", "stop"]
+
+
+class DnsRecord(BaseModel):
+    """Set or delete the address record of a name on the node that runs the DNS responder.
+
+    `set` gives the name exactly these addresses, creating it if needed; `delete` removes
+    the name, so the responder answers NXDOMAIN for it.
+    """
+
+    kind: Literal["dns_record"] = "dns_record"
+    name: str
+    action: Literal["set", "delete"] = "set"
+    addresses: list[str] = Field(default_factory=list, max_length=MAX_RECORD_ADDRESSES)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        name = value.strip().lower().removesuffix(".")
+        if not DNS_NAME_RE.fullmatch(name):
+            raise ValueError(f"invalid DNS name: {value!r}")
+        return name
+
+    @field_validator("addresses")
+    @classmethod
+    def _validate_addresses(cls, value: list[str]) -> list[str]:
+        return _ipv4_list(value, "addresses")
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> DnsRecord:
+        if self.action == "set" and not self.addresses:
+            raise ValueError("set needs at least one address")
+        if self.action == "delete" and self.addresses:
+            raise ValueError("delete takes no addresses")
+        return self
+
+
+class SetResolver(BaseModel):
+    """Set the nameservers a host asks, in order: the nameserver lines of /etc/resolv.conf."""
+
+    kind: Literal["set_resolver"] = "set_resolver"
+    nameservers: list[str] = Field(min_length=1, max_length=MAX_NAMESERVERS)
+
+    @field_validator("nameservers")
+    @classmethod
+    def _validate_nameservers(cls, value: list[str]) -> list[str]:
+        return _ipv4_list(value, "nameservers")
+
+
 Op = Annotated[
-    FrrLines | SetMtu | SetAddr | AddVlan | DelVlan | BridgeVlan | NftRule | Netem | SetSysctl,
+    FrrLines
+    | SetMtu
+    | SetAddr
+    | AddVlan
+    | DelVlan
+    | BridgeVlan
+    | NftRule
+    | Netem
+    | SetSysctl
+    | Service
+    | DnsRecord
+    | SetResolver,
     Field(discriminator="kind"),
 ]
 
@@ -268,8 +355,33 @@ def netem_args(delay_ms: int, jitter_ms: int, loss_pct: float) -> list[str]:
     return args
 
 
+def resolv_conf(nameservers: list[str]) -> str:
+    """The resolver configuration the twin writes: one nameserver line per server.
+
+    Shared by the op, by snapshot restore and by the golden setup scripts' expectations, so
+    a restored file is byte for byte what an op would have written.
+    """
+    return "".join(f"nameserver {server}\n" for server in nameservers)
+
+
+class Step(NamedTuple):
+    """One command of an op: the argv to run and, for the one that writes a file, its text."""
+
+    argv: list[str]
+    stdin: bytes | None = None
+
+
+def steps(op: Op) -> list[Step]:
+    """Render one op into the commands to run inside the node's container, in order."""
+    if isinstance(op, SetResolver):
+        # tee writes into the file in place. The container runtime bind-mounts
+        # /etc/resolv.conf, so it can be rewritten and cannot be replaced by a rename.
+        return [Step(["tee", RESOLV_CONF], resolv_conf(op.nameservers).encode())]
+    return [Step(argv) for argv in render(op)]
+
+
 def render(op: Op) -> list[list[str]]:
-    """Render one op into one or more argv commands to run inside the node's container."""
+    """The argv of every command of one op, without the text a command reads on stdin."""
     if isinstance(op, FrrLines):
         argv = ["vtysh", "-c", "configure terminal"]
         for line in op.lines:
@@ -330,6 +442,14 @@ def render(op: Op) -> list[list[str]]:
         return [["tc", "qdisc", "replace", "dev", op.iface, "root", "netem", *args]]
     if isinstance(op, SetSysctl):
         return [["sysctl", "-w", f"{sysctl.proc_path(op.key)}={op.value}"]]
+    if isinstance(op, Service):
+        return [["netsvc", "ctl", op.action, op.name]]
+    if isinstance(op, DnsRecord):
+        if op.action == "delete":
+            return [["netsvc", "ctl", "record", "del", op.name]]
+        return [["netsvc", "ctl", "record", "set", op.name, *op.addresses]]
+    if isinstance(op, SetResolver):
+        return [["tee", RESOLV_CONF]]
     raise TypeError(f"unknown op type: {type(op).__name__}")
 
 

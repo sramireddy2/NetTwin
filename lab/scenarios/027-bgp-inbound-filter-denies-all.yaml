@@ -21,5 +21,5 @@ expected_fix:
     - kind: frr_lines
       lines:
         - no route-map FROM-ISP deny 5
-expected_failed_rules: [corp-to-inet, guest-to-inet, inet-to-srv]
+expected_failed_rules: [corp-to-inet, guest-to-inet, inet-to-srv, partner-resolves-files]
 probe: {node: r4, cmd: show ip route 0.0.0.0/0, absent: "203.0.113.2"}

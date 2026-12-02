@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -198,6 +200,77 @@ func TestDNSQueryReportsAClosedPort(t *testing.T) {
 	res := DNSQuery(context.Background(), server, "srv.nettwin.test", 500*time.Millisecond, 3)
 	if res.Error != "port_unreachable" || res.Tries != 1 {
 		t.Fatalf("closed port: %+v", res)
+	}
+}
+
+func TestParseResolvConfKeepsTheFirstThreeIPv4Nameservers(t *testing.T) {
+	conf := `# written by setup.sh
+search nettwin.test
+nameserver 10.0.40.10   # the file server
+nameserver 2001:db8::53
+nameserver
+nameserver not-an-address
+options ndots:1
+nameserver 10.0.40.11 ; old
+nameserver 10.0.40.12
+nameserver 10.0.40.13
+`
+	got := ParseResolvConf(strings.NewReader(conf))
+	want := []netip.Addr{
+		netip.MustParseAddr("10.0.40.10"), netip.MustParseAddr("10.0.40.11"), netip.MustParseAddr("10.0.40.12"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("nameservers: %v", got)
+	}
+	if got := ParseResolvConf(strings.NewReader("# nothing here\n")); len(got) != 0 {
+		t.Fatalf("a file without nameservers gave %v", got)
+	}
+}
+
+func TestResolveAsksTheServersInOrderAndBelievesTheFirstAnswer(t *testing.T) {
+	serve := func(records ...string) netip.AddrPort {
+		t.Helper()
+		pc, port := listenUDP(t)
+		zone, err := svc.ParseZone(records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go svc.ServeDNS(ctx, pc, zone, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		return netip.AddrPortFrom(loopback, uint16(port))
+	}
+	closed, closedPort := listenUDP(t)
+	closed.Close()
+	dead := netip.AddrPortFrom(loopback, uint16(closedPort))
+	_, silentPort := listenUDP(t) // bound and never read
+	silent := netip.AddrPortFrom(loopback, uint16(silentPort))
+	good := serve("files.nettwin.test=10.0.40.10")
+	empty := serve()
+	ctx := context.Background()
+
+	// Servers that cannot be asked are passed over, and reported.
+	res := Resolve(ctx, []netip.AddrPort{dead, silent, good}, "Files.NetTwin.Test.", 50*time.Millisecond, 2)
+	if !res.Resolved() || res.Server != "127.0.0.1" || !slices.Equal(res.Answers, []string{"10.0.40.10"}) ||
+		len(res.Nameservers) != 3 || len(res.Failed) != 2 ||
+		res.Failed[0].Error != "port_unreachable" || res.Failed[1].Error != "timeout" {
+		t.Fatalf("fallback to the third server: %+v", res)
+	}
+
+	// A server that answers "no such name" is believed: the next one is not asked.
+	res = Resolve(ctx, []netip.AddrPort{empty, good}, "files.nettwin.test", time.Second, 1)
+	if res.Resolved() || res.Rcode != "NXDOMAIN" || res.Error != "" || len(res.Failed) != 0 {
+		t.Fatalf("NXDOMAIN from the first server: %+v", res)
+	}
+
+	res = Resolve(ctx, []netip.AddrPort{dead, silent}, "files.nettwin.test", 50*time.Millisecond, 1)
+	if res.Resolved() || res.Error != "no_answer" || res.Server != "" || len(res.Failed) != 2 {
+		t.Fatalf("no server answers: %+v", res)
+	}
+
+	res = Resolve(ctx, nil, "files.nettwin.test", time.Second, 1)
+	if res.Resolved() || res.Error != "no_nameservers" || res.Nameservers == nil {
+		t.Fatalf("no servers configured: %+v", res)
 	}
 }
 

@@ -22,14 +22,17 @@ configuration of the benchmark.
 ## 1. Baseline
 - Read the twinlab resource `lab://topology` (ReadMcpResourceTool with server `twinlab`, or
   the `@twinlab:lab://topology` mention). Keep a compact summary: nodes with roles, links
-  with both interface names, subnets, OSPF areas, BGP AS numbers, VLANs and host addresses.
+  with both interface names, subnets, OSPF areas, BGP AS numbers, VLANs and host addresses,
+  and for each node its `resolver` (the nameserver it is meant to ask) and whether it runs
+  `services`.
 - Call twinlab `snapshot` and record its id as S0. Every retry rolls back to S0.
 
 ## 2. Investigate in parallel
 Launch the three investigators in ONE message with three Agent calls, subagent types
 `l2-investigator`, `l3-investigator` and `policy-investigator`. Give each the same prompt:
-the symptom, the topology summary, and one line naming the layer it covers. Do not tell
-them what you suspect. Wait for all three.
+the symptom, the topology summary, and one line naming the layer it covers (the policy
+investigator also covers services and name resolution). Do not tell them what you suspect.
+Wait for all three.
 
 ## 3. Decide the root cause
 Merge the findings into exactly one RootCause: {node, layer, component, summary}.
@@ -42,9 +45,9 @@ Merge the findings into exactly one RootCause: {node, layer, component, summary}
   static.route, bgp.network, bgp.remote_as, bgp.maximum_prefix, bgp.route_map,
   bgp.prefix_list, vlan.access, vlan.trunk, vlan.subinterface, nft.rule_order, nft.nat,
   nft.filter, link.delay, link.loss, sysctl.ip_forward, sysctl.iface_forwarding,
-  sysctl.icmp_echo, sysctl.ttl.
-- layer is L2, L3, policy or host. A fault on an end host's own interface or kernel settings
-  is layer host, on the host's node.
+  sysctl.icmp_echo, sysctl.ttl, service.dns, service.http, dns.record, dns.resolver.
+- layer is L2, L3, policy or host. A fault on an end host's own interface, kernel settings,
+  services, DNS records or resolver is layer host, on the node that holds it.
 - If the evidence is contradictory, launch one investigator again with the specific
   question (at most once), then decide.
 

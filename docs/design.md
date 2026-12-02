@@ -133,7 +133,11 @@ Tools:
 - `apply_config(node, ops)`: `ops` is a list of typed operations (pydantic discriminated union):
   `FrrLines(lines=[...])` applied through `vtysh -c "conf t" -c ...`, `SetMtu`, `AddVlan`, `SetAddr`,
   `NftRule(action, table, chain, rule)`, `Netem(iface, delay_ms, jitter_ms, loss_pct)` for a link that is
-  up but slow or lossy, `SetSysctl(key, value)` for a short list of tracked kernel parameters. Every apply auto-snapshots before and after and returns the
+  up but slow or lossy, `SetSysctl(key, value)` for a short list of tracked kernel parameters,
+  `Service(name, action)` and `DnsRecord(name, addresses)` for the node that runs the file server's
+  services, `SetResolver(nameservers)` for a host's resolv.conf. Service and resolver operations are
+  refused on a node whose services or resolver the twin does not track, because no snapshot would record
+  the change. Every apply auto-snapshots before and after and returns the
   running-config diff it produced. The agent never authors the exported diff; the server computes it.
 - `snapshot() -> id`, `rollback(id)`: see tradeoffs for what a snapshot is.
 - `inject_fault(scenario_id)`: benchmark only, gated by a server flag so it is absent from the tool list in
@@ -157,7 +161,9 @@ Owns: judgement. Separate process, separate codebase directory, read-only docker
 - `intent_check(policy_path)`: evaluates declarative rules from YAML:
   `reach(src, dst, proto, expect)`, `path_mtu(src, dst, min)`, `no_spof(core_nodes)`, `ospf_full(pairs)`,
   `bgp_established(pairs)`, `no_route_leak(node, prefixes)`, `route_via(node, prefix, next hop)`,
-  `loss(src, dst, max percent)`, `latency(src, dst, max average ms)`.
+  `loss(src, dst, max percent)`, `latency(src, dst, max average ms)`,
+  `resolve(src, name, expected addresses)`, which looks the name up from the host through the
+  nameservers in its own resolv.conf.
 - `wait_converged(timeout)`: polls OSPF/BGP state until stable. Every check calls this first.
 - On an all-pass result it returns an `attestation` = HMAC(snapshot_id, policy hash, timestamp) with a key
   shared with `twinlab`. That is what lets `twinlab` refuse to export unverified changes without trusting the
@@ -314,6 +320,12 @@ kernel parameters that leave every session up while packets die (IP forwarding o
 its interfaces, a host that ignores ping, a host with a default TTL too low to cross the network). These need
 the `Netem` and `SetSysctl` operations and the `loss` and `latency` rules; the list as built is in
 [lab-notes.md](lab-notes.md).
+
+Tier E, services: the network is healthy and what runs on it is not. The name server is stopped, a DNS
+record points at the wrong address, is missing or has a dead address next to the right one, a host asks a
+nameserver that is not there, a filter drops DNS answers only, and the web service is stopped while the
+ticket blames a firewall. These need the `Service`, `DnsRecord` and `SetResolver` operations, a service
+process that can be changed while it runs (`netsvc ctl`), and the `resolve` rule.
 
 ## 7. Repository layout
 

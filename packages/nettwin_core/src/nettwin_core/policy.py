@@ -14,6 +14,8 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from nettwin_core.ops import DNS_NAME_RE
+
 
 class Target(BaseModel):
     node: str
@@ -75,6 +77,36 @@ class LatencyRule(BaseModel):
     src: str
     dst: str
     max_avg_ms: float = Field(default=50, gt=0)
+
+
+class ResolveRule(BaseModel):
+    """`src` must resolve `name` to exactly the addresses in `expect`.
+
+    The host asks the nameservers in its own resolver configuration, as an application on
+    it would. So the rule covers the three things a lookup needs: the host is pointed at
+    the right server, the server can be reached on the DNS port, and it answers with the
+    right addresses. An extra address is as wrong as a missing one: clients spread their
+    connections over every address a name has.
+    """
+
+    kind: Literal["resolve"]
+    id: str
+    src: str
+    name: str
+    expect: list[str] = Field(min_length=1)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        name = value.strip().lower().removesuffix(".")
+        if not DNS_NAME_RE.fullmatch(name):
+            raise ValueError(f"invalid DNS name: {value!r}")
+        return name
+
+    @field_validator("expect")
+    @classmethod
+    def _validate_expect(cls, value: list[str]) -> list[str]:
+        return sorted(str(ipaddress.IPv4Address(v)) for v in value)
 
 
 class OspfFullRule(BaseModel):
@@ -151,6 +183,7 @@ Rule = Annotated[
     | PathMtuRule
     | LossRule
     | LatencyRule
+    | ResolveRule
     | OspfFullRule
     | BgpEstablishedRule
     | NoRouteLeakRule
@@ -176,6 +209,8 @@ class Policy(BaseModel):
                 for name in (rule.src, rule.dst):
                     if name not in self.targets:
                         raise ValueError(f"rule {rule.id} references unknown target {name!r}")
+            if isinstance(rule, ResolveRule) and rule.src not in self.targets:
+                raise ValueError(f"rule {rule.id} references unknown target {rule.src!r}")
         return self
 
     def rule(self, rule_id: str) -> Rule:

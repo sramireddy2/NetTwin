@@ -1,0 +1,26 @@
+id: 042-dns-stale-record
+title: The file server's name points at an address nothing answers on
+tier: E
+layer: host
+symptom: >
+  NOC ticket: opening the file server by name hangs and then times out, from corporate
+  desks and from the partner alike. There is no "not found" error; the connection just
+  never completes. By address the server is fine: 10.0.40.10 answers ping and its web
+  interface loads. Users say it started after last night's maintenance on the server.
+inject:
+  srv:
+    - kind: dns_record
+      name: files.nettwin.test
+      addresses: [10.0.40.11]
+ground_truth:
+  node: srv
+  layer: host
+  component: dns.record
+  summary: the address record of files.nettwin.test on the file server's DNS responder points at 10.0.40.11, an address no host has, instead of 10.0.40.10; lookups succeed and connections go to the wrong address
+expected_fix:
+  srv:
+    - kind: dns_record
+      name: files.nettwin.test
+      addresses: [10.0.40.10]
+expected_failed_rules: [corp-resolves-files, partner-resolves-files]
+probe: {node: h10, cmd: netprobe resolve files.nettwin.test, expect: ok, contains: 10.0.40.11}

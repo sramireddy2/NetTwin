@@ -23,5 +23,10 @@ expected_fix:
       lines:
         - router bgp 65001
         - " neighbor 203.0.113.2 remote-as 65000"
-expected_failed_rules: [ebgp-r4-isp, corp-to-inet, guest-to-inet, inet-to-srv]
+expected_failed_rules:
+  - ebgp-r4-isp
+  - corp-to-inet
+  - guest-to-inet
+  - inet-to-srv
+  - partner-resolves-files
 probe: {node: r4, cmd: show bgp neighbors 203.0.113.2, absent: "= Established"}
