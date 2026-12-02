@@ -150,7 +150,9 @@ Done when: MCP Inspector can list the topology, run a show command, apply a fix,
 Owns: judgement. Separate process, separate codebase directory, read-only docker access, no apply tools.
 
 - `reachability_matrix()`: from every host, probe every target in the policy with ICMP, large ICMP with the DF
-  bit set (catches MTU faults that plain ping hides), and TCP where the policy names a port.
+  bit set (catches MTU faults that plain ping hides), and TCP where the policy names a port. The probes are
+  `netprobe`, a Go program in `lab/netkit` built into the lab images: it answers in JSON and reports the ICMP
+  errors routers sent back, so a failed probe says which router refused the packet and why.
 - `route_diff(before_id, after_id)`: per node RIB diff from the snapshot store.
 - `intent_check(policy_path)`: evaluates declarative rules from YAML:
   `reach(src, dst, proto, expect)`, `path_mtu(src, dst, min)`, `no_spof(core_nodes)`, `ospf_full(pairs)`,

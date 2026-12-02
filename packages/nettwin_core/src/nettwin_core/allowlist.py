@@ -81,6 +81,24 @@ PING_MAX_SECONDS = 10.0
 PING_QUIET_ABOVE = 20
 #: Every component between separators is non-empty, so a key can never climb out of net.ipv4.
 _SYSCTL_RE = re.compile(r"^net[./]ipv4(?:[./][A-Za-z0-9_-]+)+$")
+_DNS_NAME_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.?$")
+#: netprobe flags per probe kind: an integer range, "interval" (seconds, as for ping -i) or
+#: None for a switch that takes no value.
+_NETPROBE_FLAGS: dict[str, dict[str, tuple[int, int] | str | None]] = {
+    "icmp": {
+        "-c": (1, 400),
+        "-i": "interval",
+        "-W": (1, 3),
+        "-s": (8, 9000),
+        "-t": (1, 255),
+        "-df": None,
+    },
+    "tcp": {"-W": (1, 5)},
+    "udp": {"-c": (1, 400), "-i": "interval", "-W": (1, 3), "-s": (12, 9000)},
+    "dns": {"-W": (1, 5), "-p": (1, 65535), "-n": (1, 5)},
+}
+#: Default count and interval of each burst probe, for the ten-second bound.
+_NETPROBE_BURST = {"icmp": (3, 1.0), "udp": (5, 0.2)}
 _SYSCTL_PER_IFACE_RE = re.compile(r"^net\.ipv4\.(conf|neigh)\.(.+)\.([a-z0-9_]+)$")
 
 EXAMPLES = (
@@ -103,6 +121,11 @@ EXAMPLES = (
     "sysctl net.ipv4.ip_forward",
     "sysctl net.ipv4.conf.eth2.forwarding",
     "tc -s qdisc show dev eth2",
+    "netprobe icmp -c 50 -i 0.2 10.0.23.2",
+    "netprobe icmp -c 2 -df -s 1472 10.0.40.10",
+    "netprobe tcp 10.0.40.10 80",
+    "netprobe udp 10.0.40.10 7",
+    "netprobe dns 10.0.40.10 srv.nettwin.test",
 )
 
 
@@ -301,6 +324,68 @@ def _check_nc(argv: list[str]) -> None:
         raise _deny("nc: port must be between 1 and 65535")
 
 
+def _port(token: str) -> None:
+    if not token.isdigit() or not 1 <= int(token) <= 65535:
+        raise _deny("netprobe: port must be between 1 and 65535")
+
+
+def _check_netprobe(argv: list[str]) -> None:
+    """netprobe icmp|tcp|udp|dns: the twin's own probe, which answers in JSON.
+
+    The bounds are the ones ping and nc have here: a burst lasts at most ten seconds and
+    targets are addresses, never names (except the name a DNS probe asks about).
+    """
+    kind = argv[1] if len(argv) > 1 else ""
+    flags = _NETPROBE_FLAGS.get(kind)
+    if flags is None:
+        raise _deny("netprobe: the probe is one of icmp, tcp, udp, dns")
+    count, interval = _NETPROBE_BURST.get(kind, (1, 0.0))
+    positional: list[str] = []
+    i = 2
+    while i < len(argv):
+        tok = argv[i]
+        if tok not in flags:
+            if tok.startswith("-"):
+                raise _deny(f"netprobe {kind}: flag {tok} is not allowed")
+            positional.append(tok)
+            i += 1
+            continue
+        spec = flags[tok]
+        if spec is None:
+            i += 1
+            continue
+        value = argv[i + 1] if i + 1 < len(argv) else ""
+        if spec == "interval":
+            if not _PING_INTERVAL_RE.match(value) or float(value) < PING_MIN_INTERVAL:
+                raise _deny(f"netprobe {kind}: -i takes seconds between {PING_MIN_INTERVAL} and 1")
+            interval = float(value)
+        else:
+            lo, hi = spec
+            if not value.isdigit() or not lo <= int(value) <= hi:
+                raise _deny(f"netprobe {kind}: {tok} must be an integer between {lo} and {hi}")
+            if tok == "-c":
+                count = int(value)
+        i += 2
+    if count * interval > PING_MAX_SECONDS:
+        raise _deny(
+            f"netprobe {kind}: count times interval may not exceed {PING_MAX_SECONDS:.0f} "
+            "seconds (for example -c 50 -i 0.2)"
+        )
+    if kind == "icmp":
+        if len(positional) != 1:
+            raise _deny("netprobe icmp: exactly one target address")
+        _target(positional[0])
+    elif kind in ("tcp", "udp"):
+        if len(positional) != 2:
+            raise _deny(f"netprobe {kind}: a target address and a port")
+        _target(positional[0])
+        _port(positional[1])
+    else:
+        if len(positional) != 2 or not _DNS_NAME_RE.match(positional[1]):
+            raise _deny("netprobe dns: a server address and a name to look up")
+        _target(positional[0])
+
+
 _KERNEL_CHECKS = {
     "ip": (_check_ip, KERNEL_TIMEOUT),
     "bridge": (_check_bridge, KERNEL_TIMEOUT),
@@ -309,6 +394,7 @@ _KERNEL_CHECKS = {
     "traceroute": (_check_traceroute, PROBE_TIMEOUT),
     "nc": (_check_nc, PROBE_TIMEOUT),
     "tc": (_check_tc, KERNEL_TIMEOUT),
+    "netprobe": (_check_netprobe, PROBE_TIMEOUT),
     "sysctl": (_check_sysctl, KERNEL_TIMEOUT),
 }
 

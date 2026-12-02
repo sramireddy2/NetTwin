@@ -106,3 +106,49 @@ def test_nc_connect_probe_is_allowed(cmd: str) -> None:
 def test_nc_other_forms_are_rejected(cmd: str) -> None:
     with pytest.raises(CommandNotAllowed):
         check(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "netprobe icmp 10.0.40.10",
+        "netprobe icmp -c 400 -i 0.005 -W 1 10.0.40.10",
+        "netprobe icmp -c 2 -W 1 -df -s 1472 10.0.40.10",
+        "netprobe icmp -c 3 -t 3 198.51.100.10",
+        "netprobe tcp -W 2 10.0.40.10 80",
+        "netprobe udp -c 50 -i 0.1 10.0.40.10 7",
+        "netprobe dns 10.0.40.10 srv.nettwin.test",
+        "netprobe dns -W 1 -n 3 -p 53 10.0.40.10 files.nettwin.test.",
+    ],
+)
+def test_netprobe_reads_are_allowed_unchanged(cmd: str) -> None:
+    allowed = check(cmd)
+    assert allowed.argv == cmd.split() and allowed.family == "kernel"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "netprobe",
+        "netprobe http 10.0.40.10 80",
+        "netprobe icmp",
+        "netprobe icmp srv",
+        "netprobe icmp 10.0.40.10 10.0.40.11",
+        "netprobe icmp -c 401 -i 0.005 10.0.40.10",
+        "netprobe icmp -c 100 10.0.40.10",
+        "netprobe icmp -c 400 -i 0.5 10.0.40.10",
+        "netprobe icmp -i 0.001 10.0.40.10",
+        "netprobe icmp -s 65000 10.0.40.10",
+        "netprobe icmp -f 10.0.40.10",
+        "netprobe tcp 10.0.40.10",
+        "netprobe tcp 10.0.40.10 99999",
+        "netprobe tcp -W 30 10.0.40.10 80",
+        "netprobe udp -c 100 10.0.40.10 7",
+        "netprobe dns srv.nettwin.test",
+        "netprobe dns 10.0.40.10 bad_name.test",
+        "netprobe dns -n 9 10.0.40.10 srv.nettwin.test",
+    ],
+)
+def test_netprobe_other_forms_are_rejected(cmd: str) -> None:
+    with pytest.raises(CommandNotAllowed):
+        check(cmd)
