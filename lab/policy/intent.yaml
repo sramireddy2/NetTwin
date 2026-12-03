@@ -32,6 +32,15 @@ rules:
   - {kind: resolve, id: corp-resolves-files,    src: h10,  name: files.nettwin.test, expect: [10.0.40.10]}
   - {kind: resolve, id: partner-resolves-files, src: inet, name: files.nettwin.test, expect: [10.0.40.10]}
 
+  # Address assignment intent: a machine plugged into either access VLAN is given a working
+  # configuration by DHCP. Each host asks by broadcast on its own interface, as a new machine
+  # would, and nothing on it is reconfigured. The request has to be relayed by the gateway,
+  # reach the server and come back with an address in the right subnet, the gateway as
+  # default router and the right nameservers. Guests are told no resolver: the twin has no
+  # public one, and they may not reach the file server.
+  - {kind: lease, id: corp-gets-lease,  src: h10, iface: eth1, subnet: 10.0.10.0/24, router: 10.0.10.1, nameservers: [10.0.40.10]}
+  - {kind: lease, id: guest-gets-lease, src: h20, iface: eth1, subnet: 10.0.20.0/24, router: 10.0.20.1, nameservers: []}
+
   # Control plane intent
   - {kind: ospf_full, id: ospf-r1-eth1, node: r1, iface: eth1}
   - {kind: ospf_full, id: ospf-r1-eth2, node: r1, iface: eth2}

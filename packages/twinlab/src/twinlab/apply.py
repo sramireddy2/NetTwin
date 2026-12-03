@@ -4,18 +4,30 @@ from __future__ import annotations
 
 import difflib
 from collections.abc import Sequence
+from typing import Any
 
 from nettwin_core import sysctl
 from nettwin_core.executor import ExecResult, Executor
 from nettwin_core.models import NodeState
-from nettwin_core.ops import DnsRecord, NftRule, Op, Service, SetResolver, steps
+from nettwin_core.ops import (
+    DhcpPool,
+    DhcpRelay,
+    DnsRecord,
+    NftRule,
+    Op,
+    Service,
+    SetResolver,
+    steps,
+)
 from nettwin_core.topology import Node
 from twinlab.snapshot import (
     addresses,
     bridge_vlans,
     mtus,
     netems,
+    pool_overrides,
     record_overrides,
+    relay_overrides,
     stopped_services,
     sysctl_overrides,
     vlan_links,
@@ -71,7 +83,7 @@ def check_node_supports(node: Node, ops: Sequence[Op]) -> None:
     would change state that no snapshot records and no rollback undoes.
     """
     for op in ops:
-        if isinstance(op, Service | DnsRecord) and not node.services:
+        if isinstance(op, Service | DnsRecord | DhcpPool | DhcpRelay) and not node.services:
             raise ValueError(
                 f"{node.name} runs no services; {op.kind} applies to the node that does"
             )
@@ -132,6 +144,28 @@ def record_text(addrs: list[str] | None) -> str:
     return ", ".join(addrs) if addrs else "no record"
 
 
+_AS_STARTED: Any = object()
+
+
+def pool_text(pool: Any) -> str:
+    """A DHCP pool for a diff line."""
+    if pool is _AS_STARTED:
+        return "as started"
+    if pool is None:
+        return "no pool"
+    text = f"{pool['range']} router {pool['router']}"
+    if pool["dns"]:
+        text += f" dns {', '.join(pool['dns'])}"
+    return f"{text} lease {pool['lease_s']}s"
+
+
+def relay_text(server: Any) -> str:
+    """A DHCP relay's server for a diff line."""
+    if server is _AS_STARTED:
+        return "as started"
+    return "not relayed" if server is None else f"to {server}"
+
+
 def resolver_text(state: NodeState) -> str:
     if state.resolver is None:
         return "as deployed"
@@ -179,6 +213,16 @@ def kernel_diff(before: NodeState, after: NodeState) -> list[str]:
             lines.append(
                 f"dns {name}: {record_text(b_rec.get(name))} -> {record_text(a_rec.get(name))}"
             )
+    b_pool, a_pool = pool_overrides(before), pool_overrides(after)
+    for subnet in sorted(set(b_pool) | set(a_pool)):
+        was, now = b_pool.get(subnet, _AS_STARTED), a_pool.get(subnet, _AS_STARTED)
+        if was != now:
+            lines.append(f"dhcp pool {subnet}: {pool_text(was)} -> {pool_text(now)}")
+    b_relay, a_relay = relay_overrides(before), relay_overrides(after)
+    for iface in sorted(set(b_relay) | set(a_relay)):
+        was, now = b_relay.get(iface, _AS_STARTED), a_relay.get(iface, _AS_STARTED)
+        if was != now:
+            lines.append(f"dhcp relay {iface}: {relay_text(was)} -> {relay_text(now)}")
     if before.resolver != after.resolver:
         lines.append(f"resolver: {resolver_text(before)} -> {resolver_text(after)}")
     if (before.nft or "") != (after.nft or ""):

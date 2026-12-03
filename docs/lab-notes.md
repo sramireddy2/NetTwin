@@ -1006,3 +1006,130 @@ scenarios (servers in bench mode, the earlier 39 runs kept):
 
 The new runs took 24 to 28 s each. No model has been run on 040 to 046 yet; like 023 to
 039 they belong in a new matrix, because the role files and skills changed with them.
+
+## Address assignment: DHCP through a relay (M16)
+
+M15 put services on top of a healthy network. The one a network team is blamed for most is
+missing from it: a machine is plugged in and gets no address, or gets one that does not
+work. M16 adds DHCP the way a routed campus runs it: one server, on the file server, and a
+relay agent on the gateway of the access VLANs.
+
+| Scenario | What is planted | Rules that fail |
+|---|---|---|
+| 047 | r3 no longer relays DHCP on eth3.10, the corporate VLAN | corp-gets-lease |
+| 048 | r3 relays the guest VLAN to 10.0.40.11, which no host has | guest-gets-lease |
+| 049 | the DHCP server on srv is stopped | both lease rules |
+| 050 | the corporate pool hands out 10.0.10.254 as default router, which no device has | corp-gets-lease |
+| 051 | the corporate pool hands out 10.0.40.53 as name server, which no host has | corp-gets-lease |
+| 052 | the guest pool is deleted; the ticket asks for the guest firewall rule to go | guest-gets-lease |
+| 053 | r3 drops UDP from the server to its own port 67, where the answers for the relay arrive | both lease rules |
+
+What it took:
+
+- **Hosts keep their fixed addresses.** Making h10 and h20 real DHCP clients would have put
+  a lease, a timer and a race into the golden state of every other scenario. The question
+  the policy asks instead is the one in the ticket: would a machine plugged in here be
+  given a working configuration? `netprobe dhcp eth1` goes through the whole exchange
+  (DISCOVER, OFFER, REQUEST, ACK) by broadcast on the host's interface and configures
+  nothing. The client is the interface's own hardware address, so the server sees one
+  client per host and hands it the same lease every time it asks.
+- **A relay agent, because FRR has none.** On a hardware router this is one line, `ip
+  helper-address`. Here `netsvc` runs on r3 as the relay and nothing else. A broadcast
+  carries nothing that says which network the client is on except the interface it arrived
+  on, so the agent's one socket asks the kernel for that with every datagram (`IP_PKTINFO`),
+  stamps the address of that interface into the request and forwards it to the server. The
+  answer comes back addressed to that same address, and the agent broadcasts it out the
+  interface that holds it, using the same control message to say which interface and which
+  source address: a broadcast has no route.
+- **It survives the twin's own rollbacks.** Restoring a VLAN fault deletes and recreates
+  r3's sub-interfaces. A socket bound to `eth3.10` would have been left holding a dead
+  interface index. The agent binds to none and looks interfaces up per packet, so it keeps
+  relaying; r3's `setup.sh` was run again under a running agent in the lab to check.
+- **A lease needs routing in both directions.** Right after that re-run the corporate
+  host got no offer for four to six seconds, and then did. The request reached the server;
+  the answer had no way back, because r2 had not yet relearned 10.0.10.0/24 from OSPF. The
+  first lease came the moment the route was back in r2's table. So the lease rules also say
+  something about the path between the gateway and the server, in both directions, which
+  is why some older scenarios fail them too (below).
+- **Where the answers go is not where a filter author looks.** The server sends its answer
+  to the gateway's own address on the client's VLAN, UDP port 67. On r3 that is the `input`
+  chain, not `forward`. 053 puts a drop there: the server logs a request and a lease for
+  every attempt, and no client ever hears of it. For the same reason the guest isolation
+  rule, which drops forwarded traffic from 10.0.20.0/24 to the internal networks, never
+  sees DHCP: the gateway relays it itself. 048 and 052 have tickets that blame that rule.
+- **State as "what differs from the start", again.** `netsvc ctl status` lists pools,
+  leases and relays, and under `changed` the pools and relays that are not as the process
+  was started; one that was removed is listed as null, which a snapshot has to tell apart
+  from one that was never touched. Leases are not in `changed`: they are what clients did,
+  not how the server is configured, and a snapshot that included them would differ after
+  every check. The golden snapshot id is unchanged.
+- **A fix has to write exactly what the lab starts with.** A pool set back with a
+  different lease time would work and still be reported as changed for ever, and the twin
+  would no longer match golden. The operation always writes the lease time, with the
+  server's default when none is given, and a unit test compares every scenario's expected
+  fix with the `-pool` and `-relay` flags in the two setup scripts.
+- **The `lease` rule checks what the client would end up with.** A lease has to be
+  confirmed, its address and mask have to make the expected subnet, and the default router
+  and the name servers have to be exactly the expected ones, in order. An offer that was
+  never confirmed is not a lease. For guests the expected list of name servers is empty:
+  the twin has no public resolver and guests may not reach the file server.
+- **A client nobody here wrote.** `make check` asks for a lease from both VLANs with
+  busybox `udhcpc` (`-s /bin/true`, so it configures nothing). A capture on r3 shows the
+  two clients differ where it matters: `udhcpc` sends from 0.0.0.0 with the broadcast flag
+  clear, `netprobe` from the host's own address with the flag set, because the host has an
+  address and the probe uses an ordinary UDP socket. Both get their lease through the same
+  relay and server, and the relay answers both by broadcast from 10.0.10.1.
+
+What is left out, on purpose: the relay always broadcasts to a client that has no address
+yet, where a full agent may unicast to the offered address; no relay agent information
+option; no pool for the server's own segment; leases live in memory. There is no "pool
+exhausted" scenario, because planting one means creating leases, and leases are not state
+the twin tracks.
+
+Adding two rules changed what older scenarios fail, as in M15, but less: 6 of the first 46
+gained a lease rule. 015 cuts h10's access port off from VLAN 10 and fails the corporate
+rule; 016 and 017 cut VLAN 20 off from the gateway and fail the guest rule; 011, 025 and 037
+leave the gateway and the server unable to reach each other and fail both. Found by
+injecting each scenario in the lab. What does not fail is as telling: shutting the direct
+r3-r2 link (012) leaves both leases working, because relayed requests are ordinary routed
+traffic and take the other way round through r1; and neither of the filters on r3's
+forward chain (018, 030) touches DHCP, which the gateway originates and receives itself.
+
+In that scan 024 once also reported an OSPF rule it does not list, `ospf-r2-eth3` not
+Full, on a link the scenario does not touch. Injected again on its own it failed exactly
+its two rules. It is recorded here as a transient, not explained.
+
+The agents: the policy investigator's brief now covers DHCP (ask for a lease from the
+host, read the relay on r3 and the server on srv, and remember that the answers arrive on
+r3's input chain), the change agent has `dhcp_pool` and `dhcp_relay`, and both skills list
+the new component tags (`service.dhcp`, `dhcp.pool`, `dhcp.relay`). One read command was
+added to the allowlist, `netprobe dhcp IFACE`; `netsvc ctl status` was already allowed and
+now also answers on r3.
+
+Lab result (2026-12-03), images rebuilt and the lab redeployed, `make check` all passed with
+the two `udhcpc` lines:
+
+- By hand: every fault in the table planted with `netsvc ctl` or `nft` and the lease asked
+  for from the host, then put back. Running r3's `setup.sh` again under the running relay
+  puts its relays back without a restart.
+- Each of 047 to 053 injected alone: fails exactly the rules in its file and nothing else,
+  then rolls back to golden, 40 to 55 s each.
+- `NETTWIN_LAB=1 uv run pytest tests/lab`: 129 tests in 125 minutes, all passed, the
+  in-process fake agent over all 53 scenarios included. Every scenario, old and new, fails
+  exactly its expected rules and returns to golden. The round-trip test moves one pool,
+  deletes the other and points a relay at a server that is not there, rolls back to
+  golden, then rolls forward to the broken snapshot again. This was the second attempt: the first was thrown away
+  after the laptop went into standby 37 minutes in. The Windows power log shows no standby
+  during the run that counts.
+- The golden snapshot id is `e4a6c253d114` before and after. The images are 28 MB (host)
+  and 204 MB (FRR, which now carries `netsvc` for the relay).
+
+Fake agent, `uv run netbench run --runner fake --matrix v0` resumed over the seven new
+scenarios (servers in bench mode, the earlier 46 runs kept):
+
+| Config | Runs | Root cause | Fix correct | Verified | No collateral | Minimal | Errors | Mean s | Golden |
+|---|---|---|---|---|---|---|---|---|---|
+| fake | 53 | 100% | 100% | 100% | 100% | 100% | 0 | 29 | 100% |
+
+The new runs took 23 to 27 s each. No model has been run on 047 to 053 yet; like 023 to
+046 they belong in a new matrix, because the role files and skills changed with them.

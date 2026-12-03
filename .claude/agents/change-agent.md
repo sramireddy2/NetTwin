@@ -30,7 +30,7 @@ reasoning) and you cannot export.
 - Use typed ops. frr_lines lines are FRR configure-mode lines, in order, for example
   ["interface eth1", " no ip ospf area 0.0.0.0", " ip ospf area 0.0.0.1"]. Kernel changes use
   set_mtu, set_addr, add_vlan, del_vlan, bridge_vlan, nft_rule, netem and set_sysctl.
-  Services use service, dns_record and set_resolver.
+  Services use service, dns_record, set_resolver, dhcp_pool and dhcp_relay.
 - A delay or loss impairment is removed where it sits, with netem {iface, action: "clear"}
   on the interface that carries it; do not route around a bad link. A kernel parameter is
   put back with set_sysctl {key, value}, for example
@@ -42,6 +42,15 @@ reasoning) and you cannot export.
   host's nameservers are set on that host with {"kind": "set_resolver", "nameservers":
   ["10.0.40.10"]}. Do not answer a wrong record or a wrong resolver with a firewall or
   routing change.
+- DHCP is fixed where it is wrong. The server (service name dhcp) and its pools are on srv:
+  {"kind": "dhcp_pool", "subnet": "10.0.10.0/24", "first": "10.0.10.100", "last":
+  "10.0.10.199", "router": "10.0.10.1", "nameservers": ["10.0.40.10"]} replaces the whole
+  pool of that subnet, so give every field, and recreates a deleted one; read the current
+  pool with `netsvc ctl status` first and change only the field that is wrong. The guest
+  pool is 10.0.20.100 to 10.0.20.199 with router 10.0.20.1 and no nameservers. The relay
+  (service name relay) is on r3: {"kind": "dhcp_relay", "iface": "eth3.10", "server":
+  "10.0.40.10"} makes that interface relay to the server. After the change, `netsvc ctl
+  status` on that node should show nothing about it under `changed`.
 - apply_config snapshots before and after, rolls back by itself if an op fails, and returns
   the change id, the after snapshot id and the diff. Read the diff: if it touched more than
   you meant, rollback to S0 and apply again with tighter ops.

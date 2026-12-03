@@ -9,6 +9,7 @@ from nettwin_core.models import RuleResult
 from nettwin_core.policy import (
     BgpEstablishedRule,
     LatencyRule,
+    LeaseRule,
     LossRule,
     NoRouteLeakRule,
     NoSpofRule,
@@ -21,7 +22,7 @@ from nettwin_core.policy import (
 )
 from nettwin_core.topology import Topology
 from netverify.converge import bgp_established, ospf_full
-from netverify.probes import PingStats, ProbeResult, lookup, ping_stats
+from netverify.probes import PingStats, ProbeResult, lease, lookup, ping_stats
 
 
 async def leaked_prefixes(executor: Executor, node: str, prefix: str) -> list[str]:
@@ -105,6 +106,21 @@ async def evaluate(
             detail = (
                 f"{rule.src} resolves {rule.name}: {found.detail or 'the lookup did not run'}, "
                 f"expected {', '.join(rule.expect)}"
+            )
+        elif isinstance(rule, LeaseRule):
+            given = await lease(executor, policy, rule)
+            passed = (
+                given.acked
+                and given.subnet == rule.subnet
+                and given.router == rule.router
+                and (rule.nameservers is None or given.nameservers == rule.nameservers)
+            )
+            wanted = f"{rule.subnet}, router {rule.router}"
+            if rule.nameservers is not None:
+                wanted += f", nameservers {', '.join(rule.nameservers) or 'none'}"
+            detail = (
+                f"{rule.src} asks for a lease on {rule.iface}: "
+                f"{given.detail or 'the probe did not run'}, expected {wanted}"
             )
         elif isinstance(rule, OspfFullRule):
             passed = await ospf_full(executor, rule.node, rule.iface)

@@ -97,7 +97,9 @@ _NETPROBE_FLAGS: dict[str, dict[str, tuple[int, int] | str | None]] = {
     "udp": {"-c": (1, 400), "-i": "interval", "-W": (1, 3), "-s": (12, 9000)},
     "dns": {"-W": (1, 5), "-p": (1, 65535), "-n": (1, 5)},
     "resolve": {"-W": (1, 5), "-n": (1, 5)},
+    "dhcp": {"-W": (1, 5), "-n": (1, 5)},
 }
+_IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
 #: Files that may be read whole. A host's resolver configuration is state the twin tracks.
 _READABLE_FILES = frozenset({"/etc/resolv.conf"})
 _SS_FLAGS_RE = re.compile(r"^-[ltun4]{1,5}$")
@@ -131,6 +133,7 @@ EXAMPLES = (
     "netprobe udp 10.0.40.10 7",
     "netprobe dns 10.0.40.10 srv.nettwin.test",
     "netprobe resolve files.nettwin.test",
+    "netprobe dhcp eth1",
     "cat /etc/resolv.conf",
     "netsvc ctl status",
     "ss -lntu",
@@ -338,16 +341,18 @@ def _port(token: str) -> None:
 
 
 def _check_netprobe(argv: list[str]) -> None:
-    """netprobe icmp|tcp|udp|dns|resolve: the twin's own probe, which answers in JSON.
+    """netprobe icmp|tcp|udp|dns|resolve|dhcp: the twin's own probe, which answers in JSON.
 
     The bounds are the ones ping and nc have here: a burst lasts at most ten seconds and
     targets are addresses, never names (except the name a DNS probe asks about). `resolve`
-    reads the host's own resolver configuration and no other file.
+    reads the host's own resolver configuration and no other file. `dhcp` asks for a lease
+    on one interface and configures nothing; the lease it is given is the one that
+    interface would hold anyway, so asking is as harmless as a ping.
     """
     kind = argv[1] if len(argv) > 1 else ""
     flags = _NETPROBE_FLAGS.get(kind)
     if flags is None:
-        raise _deny("netprobe: the probe is one of icmp, tcp, udp, dns, resolve")
+        raise _deny("netprobe: the probe is one of icmp, tcp, udp, dns, resolve, dhcp")
     count, interval = _NETPROBE_BURST.get(kind, (1, 0.0))
     positional: list[str] = []
     i = 2
@@ -392,6 +397,9 @@ def _check_netprobe(argv: list[str]) -> None:
     elif kind == "resolve":
         if len(positional) != 1 or not _DNS_NAME_RE.match(positional[0]):
             raise _deny("netprobe resolve: exactly one name to look up")
+    elif kind == "dhcp":
+        if len(positional) != 1 or not _IFACE_RE.match(positional[0]):
+            raise _deny("netprobe dhcp: exactly one interface to ask on")
     else:
         if len(positional) != 2 or not _DNS_NAME_RE.match(positional[1]):
             raise _deny("netprobe dns: a server address and a name to look up")
@@ -404,7 +412,7 @@ def _check_cat(argv: list[str]) -> None:
 
 
 def _check_netsvc(argv: list[str]) -> None:
-    """netsvc ctl status: what the file server's services and DNS records are right now."""
+    """netsvc ctl status: the node's services, DNS records, DHCP pools, leases and relays."""
     if argv[1:] != ["ctl", "status"]:
         raise _deny("netsvc: only 'netsvc ctl status' is allowed")
 

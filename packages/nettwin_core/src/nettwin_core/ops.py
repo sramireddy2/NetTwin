@@ -27,6 +27,11 @@ DNS_NAME_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9_-]{1,63}(?:\.[a-z0-9_-]{1,63})*
 RESOLV_CONF = "/etc/resolv.conf"
 MAX_NAMESERVERS = 3
 MAX_RECORD_ADDRESSES = 8
+#: What the twin's DHCP server uses when a pool does not say, and the limits it enforces.
+DEFAULT_LEASE_S = 3600
+MIN_LEASE_S = 60
+MAX_LEASE_S = 7 * 24 * 3600
+MAX_POOL_ADDRESSES = 1024
 
 
 def _iface(value: str) -> str:
@@ -246,15 +251,17 @@ def _ipv4_list(values: list[str], what: str) -> list[str]:
 
 
 class Service(BaseModel):
-    """Stop or start one of the services of the node that runs them (the file server).
+    """Stop or start one of the services of a node that runs them.
 
-    The services are the DNS responder on UDP 53, the web endpoint on TCP 80 and echo on
-    TCP and UDP 7. A stopped service closes its port: TCP connections are refused and UDP
-    datagrams draw ICMP "port unreachable", as they would from a daemon that is down.
+    On the file server the services are the DNS responder on UDP 53, the web endpoint on
+    TCP 80, echo on TCP and UDP 7 and the DHCP server on UDP 67; on the gateway router the
+    one service is the DHCP relay agent. A stopped service closes its port: TCP connections
+    are refused and UDP datagrams draw ICMP "port unreachable", as they would from a daemon
+    that is down.
     """
 
     kind: Literal["service"] = "service"
-    name: Literal["dns", "http", "echo"]
+    name: Literal["dns", "http", "echo", "dhcp", "relay"]
     action: Literal["start", "stop"]
 
 
@@ -304,6 +311,105 @@ class SetResolver(BaseModel):
         return _ipv4_list(value, "nameservers")
 
 
+def _host_address(value: str, what: str) -> str:
+    try:
+        addr = ipaddress.IPv4Address(value)
+    except ValueError as exc:
+        raise ValueError(f"{what} must be an IPv4 address: {exc}") from exc
+    if addr.is_unspecified or addr.is_multicast or addr == ipaddress.IPv4Address("255.255.255.255"):
+        raise ValueError(f"{what} {addr} is not a host address")
+    return str(addr)
+
+
+class DhcpPool(BaseModel):
+    """Set or delete the address pool of one subnet on the node that runs the DHCP server.
+
+    `set` replaces the whole pool of that subnet: the range of addresses it leases
+    (`first` to `last`, inside the subnet), the default router and the nameservers it
+    tells clients to use, and the lease time. `delete` removes the pool, so clients of
+    that subnet get no answer. The server picks a pool by the address the relay agent
+    stamps into a request, which is the gateway's address on the client's network.
+
+    The router and the nameservers are not checked against the subnet: a DHCP server
+    hands out what it is told to.
+    """
+
+    kind: Literal["dhcp_pool"] = "dhcp_pool"
+    subnet: str
+    action: Literal["set", "delete"] = "set"
+    first: str | None = None
+    last: str | None = None
+    router: str | None = None
+    nameservers: list[str] = Field(default_factory=list, max_length=MAX_NAMESERVERS)
+    lease_s: int = Field(default=DEFAULT_LEASE_S, ge=MIN_LEASE_S, le=MAX_LEASE_S)
+
+    @field_validator("subnet")
+    @classmethod
+    def _validate_subnet(cls, value: str) -> str:
+        try:
+            network = ipaddress.IPv4Network(value, strict=True)
+        except ValueError as exc:
+            raise ValueError(f"subnet must be an IPv4 network such as 10.0.10.0/24: {exc}") from exc
+        if not 8 <= network.prefixlen <= 30:
+            raise ValueError("a pool's subnet is between /8 and /30")
+        return str(network)
+
+    @field_validator("nameservers")
+    @classmethod
+    def _validate_nameservers(cls, value: list[str]) -> list[str]:
+        return [_host_address(v, "nameserver") for v in _ipv4_list(value, "nameservers")]
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> DhcpPool:
+        if self.action == "delete":
+            if self.first or self.last or self.router or self.nameservers:
+                raise ValueError("delete takes only the subnet")
+            return self
+        if not (self.first and self.last and self.router):
+            raise ValueError("set needs first, last and router")
+        network = ipaddress.IPv4Network(self.subnet)
+        try:
+            first, last = ipaddress.IPv4Address(self.first), ipaddress.IPv4Address(self.last)
+        except ValueError as exc:
+            raise ValueError(f"first and last must be IPv4 addresses: {exc}") from exc
+        if first > last:
+            raise ValueError("the range ends before it starts")
+        if not network.network_address < first or not last < network.broadcast_address:
+            raise ValueError(f"the range has to lie inside the host addresses of {network}")
+        if int(last) - int(first) >= MAX_POOL_ADDRESSES:
+            raise ValueError(f"a range holds at most {MAX_POOL_ADDRESSES} addresses")
+        self.first, self.last = str(first), str(last)
+        self.router = _host_address(self.router, "router")
+        return self
+
+
+class DhcpRelay(BaseModel):
+    """Set or delete the DHCP relay of one interface on the node that runs the relay agent.
+
+    `set` makes the agent forward the DHCP requests it hears on `iface` to `server`, what
+    "ip helper-address" does on a router interface; `delete` stops it relaying there, so
+    clients on that segment get no answer.
+    """
+
+    kind: Literal["dhcp_relay"] = "dhcp_relay"
+    iface: str
+    action: Literal["set", "delete"] = "set"
+    server: str | None = None
+
+    _iface = field_validator("iface")(_iface)
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> DhcpRelay:
+        if self.action == "delete":
+            if self.server:
+                raise ValueError("delete takes only the interface")
+            return self
+        if not self.server:
+            raise ValueError("set needs the server to relay to")
+        self.server = _host_address(self.server, "server")
+        return self
+
+
 Op = Annotated[
     FrrLines
     | SetMtu
@@ -316,7 +422,9 @@ Op = Annotated[
     | SetSysctl
     | Service
     | DnsRecord
-    | SetResolver,
+    | SetResolver
+    | DhcpPool
+    | DhcpRelay,
     Field(discriminator="kind"),
 ]
 
@@ -362,6 +470,19 @@ def resolv_conf(nameservers: list[str]) -> str:
     a restored file is byte for byte what an op would have written.
     """
     return "".join(f"nameserver {server}\n" for server in nameservers)
+
+
+def pool_words(address_range: str, router: str, nameservers: list[str], lease_s: int) -> list[str]:
+    """A DHCP pool the way `netsvc ctl pool set` takes it.
+
+    Shared by the op and by snapshot restore. The lease time is always written, so a pool
+    put back by either is the pool the server reports.
+    """
+    words = [f"range={address_range}", f"router={router}"]
+    if nameservers:
+        words.append("dns=" + ",".join(nameservers))
+    words.append(f"lease={lease_s}")
+    return words
 
 
 class Step(NamedTuple):
@@ -450,6 +571,15 @@ def render(op: Op) -> list[list[str]]:
         return [["netsvc", "ctl", "record", "set", op.name, *op.addresses]]
     if isinstance(op, SetResolver):
         return [["tee", RESOLV_CONF]]
+    if isinstance(op, DhcpPool):
+        if op.action == "delete":
+            return [["netsvc", "ctl", "pool", "del", op.subnet]]
+        words = pool_words(f"{op.first}-{op.last}", str(op.router), op.nameservers, op.lease_s)
+        return [["netsvc", "ctl", "pool", "set", op.subnet, *words]]
+    if isinstance(op, DhcpRelay):
+        if op.action == "delete":
+            return [["netsvc", "ctl", "relay", "del", op.iface]]
+        return [["netsvc", "ctl", "relay", "set", op.iface, str(op.server)]]
     raise TypeError(f"unknown op type: {type(op).__name__}")
 
 

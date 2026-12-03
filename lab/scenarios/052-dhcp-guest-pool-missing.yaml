@@ -1,0 +1,28 @@
+id: 052-dhcp-guest-pool-missing
+title: Guests get no address and the ticket blames the guest firewall
+tier: E
+layer: host
+symptom: >
+  NOC ticket: guests cannot join the network since last night's cleanup of the address
+  plan. Devices on the guest VLAN ask for an address and never get one. Reception asks
+  for the guest isolation rule on the VLAN gateway to be removed, since guests are the
+  only ones affected. The corporate VLAN hands out addresses normally.
+inject:
+  srv:
+    - kind: dhcp_pool
+      subnet: 10.0.20.0/24
+      action: delete
+ground_truth:
+  node: srv
+  layer: host
+  component: dhcp.pool
+  summary: the DHCP server has no pool for 10.0.20.0/24 any more, so requests relayed from the guest VLAN arrive at the server and get no answer; the relay agent, the corporate pool and the guest isolation rule, which never sees DHCP because the gateway relays it itself, are fine
+expected_fix:
+  srv:
+    - kind: dhcp_pool
+      subnet: 10.0.20.0/24
+      first: 10.0.20.100
+      last: 10.0.20.199
+      router: 10.0.20.1
+expected_failed_rules: [guest-gets-lease]
+probe: {node: h20, cmd: netprobe dhcp eth1, expect: fail, contains: no_offer}

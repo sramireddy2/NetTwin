@@ -1,0 +1,33 @@
+id: 051-dhcp-pool-wrong-dns
+title: New corporate machines cannot resolve names and the name server is fine
+tier: E
+layer: host
+symptom: >
+  NOC ticket: laptops that joined the corporate VLAN today cannot open anything by name;
+  lookups hang for several seconds and fail. They reach the file server by address. The
+  helpdesk asks for the name server to be restarted. The name server answers the partner
+  and the desks with a fixed configuration without trouble: 10.0.10.10 resolves
+  files.nettwin.test at once.
+inject:
+  srv:
+    - kind: dhcp_pool
+      subnet: 10.0.10.0/24
+      first: 10.0.10.100
+      last: 10.0.10.199
+      router: 10.0.10.1
+      nameservers: [10.0.40.53]
+ground_truth:
+  node: srv
+  layer: host
+  component: dhcp.pool
+  summary: the DHCP pool for 10.0.10.0/24 tells clients to use 10.0.40.53 as nameserver, an address no host has, instead of the file server at 10.0.40.10; machines configured by DHCP ask nobody, while the name server itself and hosts with a fixed resolver are fine
+expected_fix:
+  srv:
+    - kind: dhcp_pool
+      subnet: 10.0.10.0/24
+      first: 10.0.10.100
+      last: 10.0.10.199
+      router: 10.0.10.1
+      nameservers: [10.0.40.10]
+expected_failed_rules: [corp-gets-lease]
+probe: {node: h10, cmd: netprobe dhcp eth1, expect: ok, contains: 10.0.40.53}

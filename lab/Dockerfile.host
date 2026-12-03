@@ -1,6 +1,6 @@
 # End host and switch image: Alpine with iproute2 (bridge, vlan), iputils (ping -M do),
 # iperf3 and curl for reachability probes, plus the twin's own tools built from netkit/:
-# netprobe (measurements as JSON) and netsvc (the file server's services).
+# netprobe (measurements as JSON) and netsvc (the file server's services, DHCP included).
 
 # The build fails if the Go code does not vet or its tests do not pass, so an image can
 # only carry tools that were tested. The stage is identical in Dockerfile.frr and is built

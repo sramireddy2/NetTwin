@@ -1,0 +1,26 @@
+id: 048-dhcp-relay-wrong-server
+title: The guest VLAN relays DHCP to a server that does not exist
+tier: E
+layer: L3
+symptom: >
+  NOC ticket: guests cannot get on the network. Devices joining the guest VLAN wait for
+  an address and give up. Reception blames the guest isolation rule on the VLAN gateway,
+  which was touched last week. The corporate VLAN hands out addresses normally, and a
+  guest device that still has its old fixed address, 10.0.20.10, reaches the internet.
+inject:
+  r3:
+    - kind: dhcp_relay
+      iface: eth3.20
+      server: 10.0.40.11
+ground_truth:
+  node: r3
+  layer: L3
+  component: dhcp.relay
+  summary: the gateway relays the guest VLAN's DHCP requests (eth3.20) to 10.0.40.11, an address no host has, instead of the server at 10.0.40.10; the requests leave the gateway and nothing answers, while the corporate VLAN's relay points at the right server
+expected_fix:
+  r3:
+    - kind: dhcp_relay
+      iface: eth3.20
+      server: 10.0.40.10
+expected_failed_rules: [guest-gets-lease]
+probe: {node: h20, cmd: netprobe dhcp eth1, expect: fail, contains: no_offer}

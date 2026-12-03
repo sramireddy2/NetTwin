@@ -67,7 +67,7 @@ async def test_admin_inject_and_scenarios(client: httpx.AsyncClient) -> None:
     async with client:
         listed = await client.get("/admin/scenarios", headers=AUTH)
         assert listed.status_code == 200
-        assert len(listed.json()) == 46
+        assert len(listed.json()) == 53
         injected = await client.post("/admin/inject/001", headers=AUTH)
         assert injected.status_code == 200, injected.text
         body = injected.json()

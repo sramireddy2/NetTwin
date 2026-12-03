@@ -37,6 +37,10 @@ expect inet-to-srv      ok      inet "${PING[@]}" 10.0.40.10
 expect inet-no-guest    blocked inet "${PING[@]}" 10.0.20.10
 expect corp-resolves    ok      h10  nslookup -type=a files.nettwin.test
 expect partner-resolves ok      inet nslookup -type=a files.nettwin.test
+# A DHCP client nobody here wrote. -s /bin/true keeps it from configuring the interface.
+DHCP=(udhcpc -i eth1 -n -q -f -t 2 -T 2 -s /bin/true)
+expect corp-gets-lease  ok      h10  "${DHCP[@]}"
+expect guest-gets-lease ok      h20  "${DHCP[@]}"
 expect lo-r1-to-r4      ok      r1   "${PING[@]}" 10.255.0.4
 expect lo-r3-to-r4      ok      r3   "${PING[@]}" 10.255.0.4
 

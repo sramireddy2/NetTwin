@@ -33,5 +33,5 @@ expected_fix:
     - kind: set_addr
       iface: eth3.20
       address: 10.0.20.1/24
-expected_failed_rules: [guest-to-inet]
+expected_failed_rules: [guest-to-inet, guest-gets-lease]
 probe: {node: h20, cmd: ping -c 1 -W 1 10.0.20.1, expect: fail}

@@ -1,0 +1,33 @@
+id: 050-dhcp-pool-wrong-gateway
+title: New corporate machines get an address and reach nothing beyond their own VLAN
+tier: E
+layer: host
+symptom: >
+  NOC ticket: laptops that joined the corporate VLAN today get an address in
+  10.0.10.0/24 and can ping each other, but reach nothing else: not the file server, not
+  the internet. Desks with a fixed address on the same VLAN, such as 10.0.10.10, work
+  normally. The helpdesk suspects the VLAN gateway, because only traffic leaving the VLAN
+  is affected.
+inject:
+  srv:
+    - kind: dhcp_pool
+      subnet: 10.0.10.0/24
+      first: 10.0.10.100
+      last: 10.0.10.199
+      router: 10.0.10.254
+      nameservers: [10.0.40.10]
+ground_truth:
+  node: srv
+  layer: host
+  component: dhcp.pool
+  summary: the DHCP pool for 10.0.10.0/24 hands out 10.0.10.254 as default router, an address no device has, instead of the gateway 10.0.10.1; clients that take a lease send everything off-subnet to nowhere, while the gateway, the relay and statically addressed hosts are fine
+expected_fix:
+  srv:
+    - kind: dhcp_pool
+      subnet: 10.0.10.0/24
+      first: 10.0.10.100
+      last: 10.0.10.199
+      router: 10.0.10.1
+      nameservers: [10.0.40.10]
+expected_failed_rules: [corp-gets-lease]
+probe: {node: h10, cmd: netprobe dhcp eth1, expect: ok, contains: 10.0.10.254}

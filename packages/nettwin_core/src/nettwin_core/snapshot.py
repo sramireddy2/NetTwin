@@ -173,9 +173,11 @@ def normalise_qdiscs(raw: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
 def normalise_services(raw: Any) -> dict[str, Any] | None:
     """What the service process says has changed since it started, or None for nothing.
 
-    `netsvc ctl status` reports the stopped services and the DNS names whose addresses
-    differ (an empty list for a deleted name) under "changed". Only that is kept: what the
-    server was started with is part of the lab's definition, like a kernel default.
+    `netsvc ctl status` reports, under "changed", the stopped services, the DNS names
+    whose addresses differ (an empty list for a deleted name), and the DHCP pools and
+    relays that differ (null for one that was removed). Only that is kept: what the server
+    was started with is part of the lab's definition, like a kernel default. Leases are
+    not kept either: they are what clients did, not how the server is configured.
     """
     changed = raw.get("changed") if isinstance(raw, dict) else None
     if not isinstance(changed, dict):
@@ -190,6 +192,25 @@ def normalise_services(raw: Any) -> dict[str, Any] | None:
     }
     if records:
         out["records"] = dict(sorted(records.items()))
+    pools = {
+        str(subnet): None
+        if spec is None
+        else {
+            "range": str(spec.get("range", "")),
+            "router": str(spec.get("router", "")),
+            "dns": [str(a) for a in spec.get("dns") or []],
+            "lease_s": int(spec.get("lease_s") or 0),
+        }
+        for subnet, spec in (changed.get("pools") or {}).items()
+    }
+    if pools:
+        out["pools"] = dict(sorted(pools.items()))
+    relays = {
+        str(iface): None if server is None else str(server)
+        for iface, server in (changed.get("relays") or {}).items()
+    }
+    if relays:
+        out["relays"] = dict(sorted(relays.items()))
     return out or None
 
 
@@ -282,6 +303,22 @@ def record_overrides(state: NodeState) -> dict[str, list[str]]:
         str(name): [str(a) for a in addrs]
         for name, addrs in (state.services or {}).get("records", {}).items()
     }
+
+
+def pool_overrides(state: NodeState) -> dict[str, dict[str, Any] | None]:
+    """Subnet -> pool for every DHCP pool that differs from what the server started with.
+
+    None stands for a pool that was removed.
+    """
+    return dict((state.services or {}).get("pools", {}))
+
+
+def relay_overrides(state: NodeState) -> dict[str, str | None]:
+    """Interface -> server for every DHCP relay that differs from what the agent started with.
+
+    None stands for an interface that no longer relays.
+    """
+    return dict((state.services or {}).get("relays", {}))
 
 
 def nameservers(state: NodeState, default: list[str]) -> list[str]:

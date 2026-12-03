@@ -1,5 +1,6 @@
 #!/bin/sh
-# Golden kernel state for r3: trunk sub-interfaces for VLAN 10/20 and the guest packet filter.
+# Golden kernel state for r3: trunk sub-interfaces for VLAN 10/20, the guest packet filter
+# and the DHCP relay agent for both VLANs.
 # Sub-interfaces are recreated so a fault that retagged one is undone. Idempotent.
 set -e
 # Drop the containerlab management default route (distance 0 in FRR) so the routing
@@ -21,5 +22,24 @@ setaddr eth3.10 10.0.10.1/24
 setaddr eth3.20 10.0.20.1/24
 nft flush ruleset
 nft -f /nft.conf
+# The gateway relays the DHCP requests of both access VLANs to the server on the file
+# server, what "ip helper-address 10.0.40.10" does on a hardware router. FRR has no relay
+# agent, so netsvc (built from lab/netkit) runs as one and nothing else. Started once. A
+# re-run puts a running agent back the way it was started. It asks the kernel about the
+# interfaces for every packet, so recreating the sub-interfaces above does not disturb it.
+if pgrep -x netsvc >/dev/null; then
+  netsvc ctl reset >/dev/null
+else
+  netsvc -http "" -echo "" -dns "" \
+    -relay eth3.10=10.0.40.10 -relay eth3.20=10.0.40.10 \
+    </dev/null >/var/log/netsvc.log 2>&1 &
+  # A snapshot asks the agent what has changed, so do not return before it can answer.
+  i=0
+  until netsvc ctl status >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "netsvc did not start; see /var/log/netsvc.log" >&2; exit 1; }
+    sleep 0.1
+  done
+fi
 # Drop cached path MTUs so probes see the real path after a change.
 ip route flush cache

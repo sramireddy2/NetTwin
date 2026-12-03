@@ -1,17 +1,28 @@
-// netsvc runs the services of the twin's file server in one process: a web endpoint, TCP
-// and UDP echo, and an authoritative DNS responder for the lab's own names.
+// netsvc runs the twin's small network services in one process. On the file server that
+// is a web endpoint, TCP and UDP echo, an authoritative DNS responder for the lab's own
+// names and a DHCP server:
 //
-//	netsvc -a srv.nettwin.test=10.0.40.10 -a files.nettwin.test=10.0.40.10
+//	netsvc -a srv.nettwin.test=10.0.40.10 -a files.nettwin.test=10.0.40.10 \
+//	    -pool "10.0.10.0/24 range=10.0.10.100-10.0.10.199 router=10.0.10.1 dns=10.0.40.10"
 //
-// An empty listen address leaves that service out. It runs until it gets SIGINT or
-// SIGTERM, then stops accepting and lets requests in flight finish.
+// On the router that is the gateway of the client networks it is a DHCP relay agent:
+//
+//	netsvc -http "" -echo "" -dns "" -relay eth3.10=10.0.40.10 -relay eth3.20=10.0.40.10
+//
+// An empty listen address leaves that service out; the DHCP server runs when a pool is
+// given and the relay agent when a relay is. It runs until it gets SIGINT or SIGTERM,
+// then stops accepting and lets requests in flight finish.
 //
 // While it runs, the same binary controls it over a Unix socket:
 //
 //	netsvc ctl status
-//	netsvc ctl stop|start dns|http|echo
+//	netsvc ctl stop|start dns|http|echo|dhcp|relay
 //	netsvc ctl record set NAME ADDRESS [ADDRESS ...]
 //	netsvc ctl record del|reset NAME
+//	netsvc ctl pool set SUBNET range=FIRST-LAST router=ADDRESS [dns=ADDRESS[,ADDRESS]] [lease=SECONDS]
+//	netsvc ctl pool del|reset SUBNET
+//	netsvc ctl relay set INTERFACE SERVER
+//	netsvc ctl relay del|reset INTERFACE
 //	netsvc ctl reset
 //
 // Every ctl command prints the state of the server afterwards as one line of JSON, with
@@ -26,8 +37,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/sramireddy2/NetTwin/lab/netkit/internal/svc"
@@ -35,74 +48,154 @@ import (
 
 const defaultSocket = "/run/netsvc.sock"
 
-// records collects repeated -a flags.
-type records []string
+// list collects a flag that may be given more than once.
+type list []string
 
-func (r *records) String() string     { return fmt.Sprint(*r) }
-func (r *records) Set(v string) error { *r = append(*r, v); return nil }
+func (l *list) String() string     { return fmt.Sprint(*l) }
+func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "ctl" {
 		os.Exit(runCtl(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
 	}
-	var zoneRecords records
+	var zoneRecords, poolFlags, relayFlags list
 	httpAddr := flag.String("http", ":80", "listen address of the web endpoint")
 	echoAddr := flag.String("echo", ":7", "listen address of the TCP and UDP echo services")
 	dnsAddr := flag.String("dns", ":53", "listen address of the DNS responder (UDP)")
+	dhcpAddr := flag.String("dhcp", ":67", "listen address of the DHCP server or relay agent (UDP)")
 	socket := flag.String("ctl", defaultSocket, "path of the control socket")
 	flag.Var(&zoneRecords, "a", "an address record, name=IPv4 address (repeatable)")
+	flag.Var(&poolFlags, "pool", "a DHCP pool: SUBNET range=FIRST-LAST router=ADDRESS [dns=ADDRESS,..] [lease=SECONDS] (repeatable)")
+	flag.Var(&relayFlags, "relay", "an interface to relay DHCP for, INTERFACE=SERVER (repeatable)")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	zone, err := svc.ParseZone(zoneRecords)
+	control, services, err := build(config{
+		httpAddr: *httpAddr, echoAddr: *echoAddr, dnsAddr: *dnsAddr, dhcpAddr: *dhcpAddr,
+		records: zoneRecords, pools: poolFlags, relays: relayFlags,
+	}, log)
 	if err != nil {
-		log.Error("bad zone", "err", err)
+		log.Error("bad configuration", "err", err)
 		os.Exit(2)
 	}
-	store := svc.NewStore(zone)
-	hostname, _ := os.Hostname()
-	var services []svc.Service
-	if *httpAddr != "" {
-		services = append(services, svc.HTTPService(*httpAddr, hostname))
-	}
-	if *echoAddr != "" {
-		services = append(services, svc.EchoService(*echoAddr))
-	}
-	if *dnsAddr != "" {
-		services = append(services, svc.DNSService(*dnsAddr, store, log))
-	}
+	control.Services = svc.NewManager(log, services...)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, log, svc.NewManager(log, services...), store, *socket); err != nil {
+	if err := serve(ctx, log, control, *socket); err != nil {
 		log.Error("stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
+// config is what the command line says to run.
+type config struct {
+	httpAddr, echoAddr, dnsAddr, dhcpAddr string
+	records, pools, relays                []string
+}
+
+// build turns the configuration into the services to run and the state the control
+// channel changes. Nothing is opened yet.
+func build(c config, log *slog.Logger) (*svc.Controller, []svc.Service, error) {
+	zone, err := svc.ParseZone(c.records)
+	if err != nil {
+		return nil, nil, err
+	}
+	control := &svc.Controller{Zone: svc.NewStore(zone)}
+	hostname, _ := os.Hostname()
+	var services []svc.Service
+	if c.httpAddr != "" {
+		services = append(services, svc.HTTPService(c.httpAddr, hostname))
+	}
+	if c.echoAddr != "" {
+		services = append(services, svc.EchoService(c.echoAddr))
+	}
+	if c.dnsAddr != "" {
+		services = append(services, svc.DNSService(c.dnsAddr, control.Zone, log))
+	}
+	if len(c.pools) > 0 && len(c.relays) > 0 {
+		return nil, nil, errors.New("a node is a DHCP server or a relay agent, not both: they listen on the same port")
+	}
+	if len(c.pools) > 0 {
+		pools, err := parsePools(c.pools)
+		if err != nil {
+			return nil, nil, err
+		}
+		control.DHCP = svc.NewDHCPServer(svc.NewPools(pools...), log)
+		services = append(services, svc.DHCPService(c.dhcpAddr, control.DHCP))
+	}
+	if len(c.relays) > 0 {
+		if control.Relays, err = parseRelays(c.relays); err != nil {
+			return nil, nil, err
+		}
+		services = append(services, svc.RelayService(c.dhcpAddr, svc.NewRelay(control.Relays, log)))
+	}
+	return control, services, nil
+}
+
+// parsePools reads the -pool flags, each a subnet followed by the pool's settings.
+func parsePools(flags []string) ([]svc.Pool, error) {
+	var pools []svc.Pool
+	for _, text := range flags {
+		words := strings.Fields(text)
+		if len(words) == 0 {
+			return nil, errors.New("an empty pool")
+		}
+		spec, err := svc.ParsePoolWords(words[1:])
+		if err != nil {
+			return nil, err
+		}
+		pool, err := svc.NewPool(words[0], spec)
+		if err != nil {
+			return nil, err
+		}
+		pools = append(pools, pool)
+	}
+	return pools, nil
+}
+
+func parseRelays(flags []string) (*svc.Relays, error) {
+	base := map[string]netip.Addr{}
+	for _, text := range flags {
+		iface, server, err := svc.ParseRelay(text)
+		if err != nil {
+			return nil, err
+		}
+		base[iface] = server
+	}
+	return svc.NewRelays(base)
+}
+
 // serve starts every service before it reports anything as running, so a port that is
 // already taken fails the start instead of leaving half a server, then answers control
 // requests until ctx ends.
-func serve(ctx context.Context, log *slog.Logger, services *svc.Manager, store *svc.Store, socket string) error {
+func serve(ctx context.Context, log *slog.Logger, control *svc.Controller, socket string) error {
 	ln, err := svc.ListenControl(socket)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(socket)
-	defer services.StopAll()
-	if err := services.StartAll(); err != nil {
+	defer control.Services.StopAll()
+	if err := control.Services.StartAll(); err != nil {
 		ln.Close()
 		return err
 	}
-	log.Info("serving", "services", services.States(), "names", len(store.Records()), "control", socket)
-	return svc.ServeControl(ctx, ln, &svc.Controller{Services: services, Zone: store}, log)
+	log.Info("serving", "services", control.Services.States(), "names", len(control.Zone.Records()), "control", socket)
+	return svc.ServeControl(ctx, ln, control, log)
 }
 
 const ctlUsage = `usage: netsvc ctl [-s SOCKET] COMMAND
-  status                              the services, the records and what has been changed
+  status                              the services, their settings and what has been changed
   start|stop SERVICE                  bring one service up or down
   record set NAME ADDRESS [ADDRESS..] give a name these addresses
   record del NAME                     remove a name
   record reset NAME                   put a name back the way the server was started
+  pool set SUBNET range=FIRST-LAST router=ADDRESS [dns=ADDRESS[,ADDRESS]] [lease=SECONDS]
+                                      lease these addresses to the clients of a subnet
+  pool del SUBNET                     stop leasing addresses to a subnet
+  pool reset SUBNET                   put a pool back the way the server was started
+  relay set INTERFACE SERVER          relay the DHCP requests heard on an interface
+  relay del INTERFACE                 stop relaying for an interface
+  relay reset INTERFACE               put a relay back the way the server was started
   reset                               put everything back the way the server was started`
 
 // runCtl sends one command to a running server. It prints the state after the command on
@@ -153,6 +246,16 @@ func ctlRequest(args []string) (svc.Request, error) {
 		return svc.Request{Cmd: "record.set", Name: rest[1], Addrs: rest[2:]}, nil
 	case cmd == "record" && len(rest) == 2 && (rest[0] == "del" || rest[0] == "reset"):
 		return svc.Request{Cmd: "record." + rest[0], Name: rest[1]}, nil
+	case cmd == "pool" && len(rest) >= 3 && rest[0] == "set":
+		spec, err := svc.ParsePoolWords(rest[2:])
+		if err != nil {
+			return svc.Request{}, err
+		}
+		return svc.Request{Cmd: "pool.set", Name: rest[1], Pool: &spec}, nil
+	case cmd == "relay" && len(rest) == 3 && rest[0] == "set":
+		return svc.Request{Cmd: "relay.set", Name: rest[1], Addrs: rest[2:]}, nil
+	case (cmd == "pool" || cmd == "relay") && len(rest) == 2 && (rest[0] == "del" || rest[0] == "reset"):
+		return svc.Request{Cmd: cmd + "." + rest[0], Name: rest[1]}, nil
 	}
 	return svc.Request{}, bad
 }

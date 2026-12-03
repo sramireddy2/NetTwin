@@ -5,9 +5,12 @@
 //	netprobe udp  [-c 5] [-i 0.2] [-W 1] [-s 32] ADDRESS PORT
 //	netprobe dns  [-W 2] [-p 53] [-n 2] SERVER NAME
 //	netprobe resolve [-W 2] [-n 2] NAME
+//	netprobe dhcp [-W 2] [-n 2] INTERFACE
 //
 // dns asks the one server it is given; resolve asks the servers this host is configured
-// with, in /etc/resolv.conf, the way an application on it would.
+// with, in /etc/resolv.conf, the way an application on it would. dhcp asks for a lease on
+// an interface, as a machine plugged in there would, and reports what it is given without
+// configuring anything.
 //
 // Flags mirror ping where they can. The exit status is 0 when the target answered, 1 when
 // it did not, and 2 when the probe itself could not run.
@@ -44,7 +47,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: netprobe icmp|tcp|udp|dns|resolve [flags] TARGET ...")
+		fmt.Fprintln(stderr, "usage: netprobe icmp|tcp|udp|dns|resolve|dhcp [flags] TARGET ...")
 		return exitUsage
 	}
 	var (
@@ -63,8 +66,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		result, answered, err = runDNS(ctx, args[1:], stderr)
 	case "resolve":
 		result, answered, err = runResolve(ctx, args[1:], stderr)
+	case "dhcp":
+		result, answered, err = runDHCP(ctx, args[1:], stderr)
 	default:
-		err = fmt.Errorf("unknown probe %q: want icmp, tcp, udp, dns or resolve", args[0])
+		err = fmt.Errorf("unknown probe %q: want icmp, tcp, udp, dns, resolve or dhcp", args[0])
 	}
 	if err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -233,4 +238,21 @@ func runResolve(ctx context.Context, args []string, stderr io.Writer) (any, bool
 	}
 	res := probe.Resolve(ctx, servers, fs.Arg(0), seconds(*wait), *tries)
 	return res, res.Resolved(), nil
+}
+
+func runDHCP(ctx context.Context, args []string, stderr io.Writer) (any, bool, error) {
+	fs := newFlags("dhcp", stderr)
+	wait := fs.Float64("W", 2, "seconds to wait for each answer")
+	tries := fs.Int("n", 2, "times to send each message before giving up")
+	if err := fs.Parse(args); err != nil {
+		return nil, false, err
+	}
+	if fs.NArg() != 1 {
+		return nil, false, errors.New("dhcp takes exactly one interface")
+	}
+	res, err := probe.Lease(ctx, probe.DHCPOptions{Iface: fs.Arg(0), Timeout: seconds(*wait), Tries: *tries})
+	if err != nil {
+		return nil, false, err
+	}
+	return res, res.Acked, nil
 }

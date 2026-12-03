@@ -47,7 +47,7 @@ class RootCause(BaseModel):
         pattern=COMPONENT_PATTERN,
         description="Dotted tag such as ospf.area, ospf.mtu, bgp.network, nft.rule_order, "
         "link.mtu, link.loss, vlan.access, ip.address, static.route, sysctl.ip_forward, "
-        "service.dns, dns.record, dns.resolver",
+        "service.dns, dns.record, dns.resolver, service.dhcp, dhcp.pool, dhcp.relay",
     )
     summary: str
 
@@ -81,7 +81,8 @@ class NodeState(BaseModel):
     `qdiscs` lists the interfaces that carry a netem impairment and `sysctls` the tracked
     kernel parameters that are not at their default; both are None on an untuned node.
     `services` is what the node's service process reports as changed since it started
-    (stopped services, DNS records that differ) and `resolver` the nameservers of a host
+    (stopped services, DNS records, DHCP pools and relays that differ) and `resolver` the
+    nameservers of a host
     whose resolver configuration is not the one the topology gives it; both are None on a
     node that is as it was deployed.
     """
