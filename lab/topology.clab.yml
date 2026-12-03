@@ -12,7 +12,8 @@
 #
 # Two labels describe what a node is meant to be, beyond its role, and the twin reads them:
 #   resolver: the nameserver(s) the host asks; its setup.sh writes the same into resolv.conf
-#   services: netsvc on the node that runs the file server's services (web, echo, DNS)
+#   services: netsvc on a node that runs the twin's service process: the file server (web,
+#             echo, DNS, DHCP) and the gateway r3 (DHCP relay agent for VLAN 10 and 20)
 name: nettwin
 
 topology:
@@ -48,7 +49,7 @@ topology:
     r3:
       kind: linux
       image: nettwin/frr:dev
-      labels: { role: router }
+      labels: { role: router, services: netsvc }
       binds:
         - live/r3/frr.conf:/etc/frr/frr.conf
         - live/daemons:/etc/frr/daemons

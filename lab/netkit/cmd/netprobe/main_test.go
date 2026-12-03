@@ -63,6 +63,11 @@ func TestUsageErrorsExitTwoAndPrintNothingOnStdout(t *testing.T) {
 		{"resolve", "a.test", "b.test"},
 		{"resolve", "-n", "0", "srv.nettwin.test"},
 		{"resolve", "-f", "/no/such/resolv.conf", "srv.nettwin.test"},
+		{"dhcp"},
+		{"dhcp", "eth1", "eth2"},
+		{"dhcp", "-n", "9", "lo"},
+		{"dhcp", "nettwin-none0"},
+		{"dhcp", "lo"},
 	} {
 		code, out, errOut := runProbe(t, args...)
 		if code != exitUsage || out != "" || errOut == "" {

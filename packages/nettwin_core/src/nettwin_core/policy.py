@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from nettwin_core.ops import DNS_NAME_RE
+from nettwin_core.ops import DNS_NAME_RE, IFACE_RE
 
 
 class Target(BaseModel):
@@ -109,6 +109,48 @@ class ResolveRule(BaseModel):
         return sorted(str(ipaddress.IPv4Address(v)) for v in value)
 
 
+class LeaseRule(BaseModel):
+    """A DHCP client on `iface` of `src` must be given a working configuration.
+
+    The host asks the way a machine that has just been plugged in does, by broadcast, and
+    goes through the whole exchange. The rule holds when a server confirms a lease whose
+    address and mask make `subnet`, whose default router is `router` and, when the rule
+    lists them, whose nameservers are exactly `nameservers` in that order. So it covers
+    the relay agent on the gateway, the path to the server, the server itself and what its
+    pool says. The host's own addressing is not touched: the probe configures nothing.
+    """
+
+    kind: Literal["lease"]
+    id: str
+    src: str
+    iface: str
+    subnet: str
+    router: str
+    nameservers: list[str] | None = None
+
+    @field_validator("iface")
+    @classmethod
+    def _validate_iface(cls, value: str) -> str:
+        if not IFACE_RE.fullmatch(value):
+            raise ValueError(f"invalid interface name: {value!r}")
+        return value
+
+    @field_validator("subnet")
+    @classmethod
+    def _validate_subnet(cls, value: str) -> str:
+        return str(ipaddress.IPv4Network(value, strict=True))
+
+    @field_validator("router")
+    @classmethod
+    def _validate_router(cls, value: str) -> str:
+        return str(ipaddress.IPv4Address(value))
+
+    @field_validator("nameservers")
+    @classmethod
+    def _validate_nameservers(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else [str(ipaddress.IPv4Address(v)) for v in value]
+
+
 class OspfFullRule(BaseModel):
     """`node` must have an OSPF neighbour in state Full on `iface`."""
 
@@ -184,6 +226,7 @@ Rule = Annotated[
     | LossRule
     | LatencyRule
     | ResolveRule
+    | LeaseRule
     | OspfFullRule
     | BgpEstablishedRule
     | NoRouteLeakRule
@@ -209,7 +252,7 @@ class Policy(BaseModel):
                 for name in (rule.src, rule.dst):
                     if name not in self.targets:
                         raise ValueError(f"rule {rule.id} references unknown target {name!r}")
-            if isinstance(rule, ResolveRule) and rule.src not in self.targets:
+            if isinstance(rule, ResolveRule | LeaseRule) and rule.src not in self.targets:
                 raise ValueError(f"rule {rule.id} references unknown target {rule.src!r}")
         return self
 

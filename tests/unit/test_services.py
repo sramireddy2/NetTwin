@@ -12,24 +12,30 @@ from nettwin_core.allowlist import CommandNotAllowed, check
 from nettwin_core.executor import FakeExecutor
 from nettwin_core.models import NodeState, Snapshot
 from nettwin_core.ops import (
+    DhcpPool,
+    DhcpRelay,
     DnsRecord,
     Service,
     SetMtu,
     SetResolver,
     Step,
     parse_ops,
+    pool_words,
     render,
     resolv_conf,
     steps,
 )
-from nettwin_core.policy import Policy
+from nettwin_core.policy import Policy, load_policy
+from nettwin_core.scenario import load_scenarios
 from nettwin_core.settings import Settings
 from nettwin_core.snapshot import (
     capture_node,
     nameservers,
     normalise_services,
     parse_nameservers,
+    pool_overrides,
     record_overrides,
+    relay_overrides,
     resolver_override,
     stopped_services,
 )
@@ -139,7 +145,8 @@ def test_service_ops_parse_from_plain_dicts() -> None:
 
 def test_topology_labels_say_which_nodes_have_services_and_a_resolver() -> None:
     topo = load_topology(LAB / "topology.clab.yml")
-    assert {n for n, node in topo.nodes.items() if node.services} == {"srv"}
+    # The file server runs the services; the gateway runs the DHCP relay agent.
+    assert {n for n, node in topo.nodes.items() if node.services} == {"srv", "r3"}
     assert {n: node.resolver for n, node in topo.nodes.items() if node.resolver} == {
         "h10": ["10.0.40.10"],
         "inet": ["10.0.40.10"],
@@ -471,3 +478,369 @@ def test_resolve_rule_normalises_the_name_and_sorts_what_it_expects() -> None:
 def test_resolve_rule_rejects_unknown_hosts_bad_names_and_bad_addresses(rule: dict) -> None:
     with pytest.raises(ValidationError):
         _policy(rule)
+
+
+# --- DHCP: ops ------------------------------------------------------------------------------
+
+CORP_POOL = {
+    "kind": "dhcp_pool",
+    "subnet": "10.0.10.0/24",
+    "first": "10.0.10.100",
+    "last": "10.0.10.199",
+    "router": "10.0.10.1",
+    "nameservers": ["10.0.40.10"],
+}
+#: What `netsvc ctl status` prints on the file server and on the gateway after a few changes.
+DHCP_CHANGED = {
+    "services": {"dhcp": "running", "dns": "running"},
+    "records": {},
+    "pools": {},
+    "leases": [{"address": "10.0.10.100", "mac": "aa:c1:ab:59:28:18", "state": "bound"}],
+    "changed": {
+        "pools": {
+            "10.0.20.0/24": None,
+            "10.0.10.0/24": {
+                "range": "10.0.10.100-10.0.10.199",
+                "router": "10.0.10.254",
+                "dns": ["10.0.40.10"],
+                "lease_s": 3600,
+            },
+        }
+    },
+}
+RELAY_CHANGED = {
+    "services": {"relay": "running"},
+    "records": {},
+    "relays": {"eth3.20": "10.0.40.11"},
+    "changed": {"relays": {"eth3.20": "10.0.40.11", "eth3.10": None}},
+}
+
+
+def test_dhcp_ops_render_as_control_commands() -> None:
+    pool = parse_ops([CORP_POOL])[0]
+    assert render(pool) == [
+        [
+            "netsvc",
+            "ctl",
+            "pool",
+            "set",
+            "10.0.10.0/24",
+            "range=10.0.10.100-10.0.10.199",
+            "router=10.0.10.1",
+            "dns=10.0.40.10",
+            "lease=3600",
+        ]
+    ]
+    guest = DhcpPool(
+        subnet="10.0.20.0/24", first="10.0.20.100", last="10.0.20.199", router="10.0.20.1"
+    )
+    assert render(guest)[0][5:] == [
+        "range=10.0.20.100-10.0.20.199",
+        "router=10.0.20.1",
+        "lease=3600",
+    ]
+    two = DhcpPool.model_validate({**CORP_POOL, "nameservers": ["10.0.40.10", "10.0.40.11"]})
+    assert "dns=10.0.40.10,10.0.40.11" in render(two)[0]
+    assert render(DhcpPool(subnet="10.0.20.0/24", action="delete")) == [
+        ["netsvc", "ctl", "pool", "del", "10.0.20.0/24"]
+    ]
+    assert render(DhcpRelay(iface="eth3.10", server="10.0.40.10")) == [
+        ["netsvc", "ctl", "relay", "set", "eth3.10", "10.0.40.10"]
+    ]
+    assert render(DhcpRelay(iface="eth3.10", action="delete")) == [
+        ["netsvc", "ctl", "relay", "del", "eth3.10"]
+    ]
+    assert render(Service(name="dhcp", action="stop")) == [["netsvc", "ctl", "stop", "dhcp"]]
+    assert render(Service(name="relay", action="start")) == [["netsvc", "ctl", "start", "relay"]]
+    # None of them needs standard input, and none is a shell.
+    for op in (pool, guest, DhcpRelay(iface="eth3.10", server="10.0.40.10")):
+        assert all(step.stdin is None and step.argv[0] == "netsvc" for step in steps(op))
+
+
+def test_a_pool_may_name_a_router_outside_its_subnet() -> None:
+    # A DHCP server hands out what it is told to, and a pool copied from another VLAN's
+    # with the gateway left as it was is a mistake people make.
+    op = DhcpPool.model_validate({**CORP_POOL, "router": "10.0.20.1"})
+    assert op.router == "10.0.20.1"
+    # A subnet written with a mask is the same subnet.
+    masked = DhcpPool.model_validate({**CORP_POOL, "subnet": "10.0.10.0/255.255.255.0"})
+    assert masked.subnet == "10.0.10.0/24"
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        {**CORP_POOL, "subnet": "10.0.10.1/24"},
+        {**CORP_POOL, "subnet": "corp"},
+        {**CORP_POOL, "subnet": "10.0.10.0/31"},
+        {**CORP_POOL, "subnet": "2001:db8::/64"},
+        {**CORP_POOL, "first": "10.0.10.200"},
+        {**CORP_POOL, "first": "10.0.10.0"},
+        {**CORP_POOL, "last": "10.0.10.255"},
+        {**CORP_POOL, "first": "10.0.11.100", "last": "10.0.11.199"},
+        {**CORP_POOL, "subnet": "10.0.0.0/16", "first": "10.0.0.1", "last": "10.0.8.1"},
+        {**CORP_POOL, "router": "0.0.0.0"},
+        {**CORP_POOL, "router": "gateway"},
+        {**CORP_POOL, "nameservers": ["10.0.40.10", "10.0.40.10"]},
+        {**CORP_POOL, "nameservers": ["10.1.1.1", "10.1.1.2", "10.1.1.3", "10.1.1.4"]},
+        {**CORP_POOL, "nameservers": ["255.255.255.255"]},
+        {**CORP_POOL, "lease_s": 10},
+        {**CORP_POOL, "lease_s": 30 * 24 * 3600},
+        {"kind": "dhcp_pool", "subnet": "10.0.10.0/24"},
+        {
+            "kind": "dhcp_pool",
+            "subnet": "10.0.10.0/24",
+            "first": "10.0.10.100",
+            "last": "10.0.10.199",
+        },
+        {**CORP_POOL, "action": "delete"},
+        {"kind": "dhcp_relay", "iface": "eth3.10"},
+        {"kind": "dhcp_relay", "iface": "eth3.10", "server": "srv"},
+        {"kind": "dhcp_relay", "iface": "eth3.10", "server": "224.0.0.1"},
+        {"kind": "dhcp_relay", "iface": "eth 3", "server": "10.0.40.10"},
+        {"kind": "dhcp_relay", "iface": "eth3.10", "action": "delete", "server": "10.0.40.10"},
+        {"kind": "service", "name": "relays", "action": "stop"},
+    ],
+)
+def test_dhcp_ops_reject_what_they_cannot_mean(op: dict) -> None:
+    with pytest.raises(ValidationError):
+        parse_ops([op])
+
+
+# --- DHCP: snapshot and restore -------------------------------------------------------------
+
+
+def test_normalise_services_keeps_changed_pools_and_relays_and_drops_leases() -> None:
+    assert normalise_services(DHCP_CHANGED) == {
+        "pools": {
+            "10.0.10.0/24": {
+                "range": "10.0.10.100-10.0.10.199",
+                "router": "10.0.10.254",
+                "dns": ["10.0.40.10"],
+                "lease_s": 3600,
+            },
+            "10.0.20.0/24": None,
+        }
+    }
+    assert normalise_services(RELAY_CHANGED) == {
+        "relays": {"eth3.10": None, "eth3.20": "10.0.40.11"}
+    }
+    # Leases are what clients did, not configuration: a server that only holds leases is
+    # as it was started, and so keeps the snapshot id it always had.
+    leased = {k: v for k, v in DHCP_CHANGED.items() if k != "changed"}
+    assert normalise_services(leased) is None
+    state = NodeState(services=normalise_services(DHCP_CHANGED))
+    assert pool_overrides(state)["10.0.20.0/24"] is None
+    assert relay_overrides(NodeState(services=normalise_services(RELAY_CHANGED))) == {
+        "eth3.10": None,
+        "eth3.20": "10.0.40.11",
+    }
+    assert pool_overrides(NodeState()) == {} and relay_overrides(NodeState()) == {}
+
+
+def test_restore_puts_pools_back_set_deleted_or_as_started() -> None:
+    golden = NodeState()
+    broken = NodeState(services=normalise_services(DHCP_CHANGED))
+    assert _argv(plan_service_restore(broken, golden)) == [
+        ["netsvc", "ctl", "pool", "reset", "10.0.10.0/24"],
+        ["netsvc", "ctl", "pool", "reset", "10.0.20.0/24"],
+    ]
+    wrong_gateway = [
+        "range=10.0.10.100-10.0.10.199",
+        "router=10.0.10.254",
+        "dns=10.0.40.10",
+        "lease=3600",
+    ]
+    assert _argv(plan_service_restore(golden, broken)) == [
+        ["netsvc", "ctl", "pool", "set", "10.0.10.0/24", *wrong_gateway],
+        ["netsvc", "ctl", "pool", "del", "10.0.20.0/24"],
+    ]
+    assert plan_service_restore(broken, broken) == []
+    # A deleted pool and a pool that is as started are different things: going from one
+    # to the other is a step, in both directions.
+    deleted = NodeState(services={"pools": {"10.0.20.0/24": None}})
+    assert _argv(plan_service_restore(deleted, golden)) == [
+        ["netsvc", "ctl", "pool", "reset", "10.0.20.0/24"]
+    ]
+    assert _argv(plan_service_restore(golden, deleted)) == [
+        ["netsvc", "ctl", "pool", "del", "10.0.20.0/24"]
+    ]
+    # The words a restore writes are the words the op writes.
+    op = DhcpPool.model_validate({**CORP_POOL, "router": "10.0.10.254"})
+    assert render(op)[0] == ["netsvc", "ctl", "pool", "set", "10.0.10.0/24", *wrong_gateway]
+
+
+def test_restore_puts_relays_back_set_deleted_or_as_started() -> None:
+    golden = NodeState()
+    broken = NodeState(services=normalise_services(RELAY_CHANGED))
+    assert _argv(plan_service_restore(broken, golden)) == [
+        ["netsvc", "ctl", "relay", "reset", "eth3.10"],
+        ["netsvc", "ctl", "relay", "reset", "eth3.20"],
+    ]
+    assert _argv(plan_service_restore(golden, broken)) == [
+        ["netsvc", "ctl", "relay", "del", "eth3.10"],
+        ["netsvc", "ctl", "relay", "set", "eth3.20", "10.0.40.11"],
+    ]
+    other = NodeState(services={"stopped": ["relay"], "relays": {"eth3.20": "10.0.40.11"}})
+    assert _argv(plan_service_restore(broken, other)) == [
+        ["netsvc", "ctl", "stop", "relay"],
+        ["netsvc", "ctl", "relay", "reset", "eth3.10"],
+    ]
+    # A router that runs the relay agent gets these steps with its routing and kernel ones.
+    gateway = Node(name="r3", role="router", services=True)
+    wanted = _argv(plan_service_restore(broken, golden))
+    assert plan_restore(broken, golden, gateway).argv() == wanted
+
+
+def test_dhcp_ops_are_refused_on_nodes_that_run_no_services() -> None:
+    pool = parse_ops([CORP_POOL])[0]
+    relay = DhcpRelay(iface="eth3.10", server="10.0.40.10")
+    check_node_supports(SRV, [pool])
+    check_node_supports(Node(name="r3", role="router", services=True), [relay])
+    for node, op in ((H10, pool), (H10, relay), (R3, relay)):
+        with pytest.raises(ValueError, match=f"{node.name} runs no services"):
+            check_node_supports(node, [op])
+
+
+def test_change_diff_names_pools_and_relays() -> None:
+    before = NodeState()
+    after = NodeState(services=normalise_services(DHCP_CHANGED))
+    assert kernel_diff(before, after) == [
+        "dhcp pool 10.0.10.0/24: as started -> 10.0.10.100-10.0.10.199 router 10.0.10.254 "
+        "dns 10.0.40.10 lease 3600s",
+        "dhcp pool 10.0.20.0/24: as started -> no pool",
+    ]
+    assert kernel_diff(after, before) == [
+        "dhcp pool 10.0.10.0/24: 10.0.10.100-10.0.10.199 router 10.0.10.254 dns 10.0.40.10 "
+        "lease 3600s -> as started",
+        "dhcp pool 10.0.20.0/24: no pool -> as started",
+    ]
+    relayed = NodeState(services=normalise_services(RELAY_CHANGED))
+    assert kernel_diff(before, relayed) == [
+        "dhcp relay eth3.10: as started -> not relayed",
+        "dhcp relay eth3.20: as started -> to 10.0.40.11",
+    ]
+    assert kernel_diff(relayed, relayed) == []
+
+
+# --- DHCP: the lab's own files agree with each other ---------------------------------------
+
+
+def _flags(script: str, flag: str) -> list[str]:
+    """The values of a repeated netsvc flag in a setup script, quotes removed."""
+    words = (LAB / "configs" / script / "setup.sh").read_text(encoding="utf-8")
+    out = []
+    for line in words.splitlines():
+        line = line.strip().removesuffix("\\").strip()
+        while line.startswith(f"-{flag} "):
+            rest = line[len(flag) + 2 :]
+            if rest.startswith('"'):
+                value, _, line = rest[1:].partition('"')
+            else:
+                value, _, line = rest.partition(" ")
+            out.append(value)
+            line = line.strip()
+    return out
+
+
+def test_the_fix_a_scenario_expects_writes_what_the_lab_starts_with() -> None:
+    # A pool or relay that is set back to what the service was started with is no longer
+    # reported as changed. A fix that wrote something slightly different would leave the
+    # twin working and its snapshot different from golden for ever.
+    started_pools = {}
+    for flag in _flags("srv", "pool"):
+        subnet, *words = flag.split()
+        started_pools[subnet] = words + ["lease=3600"]
+    started_relays = dict(flag.split("=") for flag in _flags("r3", "relay"))
+    assert set(started_pools) == {"10.0.10.0/24", "10.0.20.0/24"}
+    assert started_relays == {"eth3.10": "10.0.40.10", "eth3.20": "10.0.40.10"}
+
+    fixes = 0
+    for scenario in load_scenarios(LAB / "scenarios"):
+        for ops in scenario.expected_fix.values():
+            for op in ops:
+                if isinstance(op, DhcpPool):
+                    assert render(op)[0][5:] == started_pools[op.subnet], scenario.id
+                    fixes += 1
+                if isinstance(op, DhcpRelay):
+                    assert op.server == started_relays[op.iface], scenario.id
+                    fixes += 1
+    assert fixes >= 5
+
+
+def test_the_lease_rules_expect_what_the_pools_hand_out() -> None:
+    policy = load_policy(LAB / "policy" / "intent.yaml")
+    rules = {r.subnet: r for r in policy.rules if r.kind == "lease"}
+    assert set(rules) == {"10.0.10.0/24", "10.0.20.0/24"}
+    for flag in _flags("srv", "pool"):
+        subnet, *words = flag.split()
+        settings = dict(word.split("=") for word in words)
+        assert settings["router"] == rules[subnet].router
+        assert settings.get("dns", "").split(",") == (rules[subnet].nameservers or [""])
+    assert pool_words("a-b", "r", [], 60) == ["range=a-b", "router=r", "lease=60"]
+
+
+# --- DHCP: allowlist and policy ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cmd", ["netprobe dhcp eth1", "netprobe dhcp -W 1 -n 3 eth1", "netprobe dhcp eth3.10"]
+)
+def test_asking_for_a_lease_is_allowed(cmd: str) -> None:
+    assert check(cmd).argv == cmd.split()
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "netprobe dhcp",
+        "netprobe dhcp eth1 eth2",
+        "netprobe dhcp -n 9 eth1",
+        "netprobe dhcp -i eth1",
+        "netprobe dhcp eth1;reboot",
+        "netprobe dhcp an-interface-name-too-long",
+        "netsvc ctl pool del 10.0.10.0/24",
+        "netsvc ctl pool set 10.0.10.0/24 range=10.0.10.1-10.0.10.9 router=10.0.10.1",
+        "netsvc ctl relay del eth3.10",
+        "netsvc ctl stop relay",
+        "netsvc -relay eth1=10.0.40.10",
+        "udhcpc -i eth1",
+    ],
+)
+def test_changing_dhcp_stays_refused(cmd: str) -> None:
+    with pytest.raises(CommandNotAllowed):
+        check(cmd)
+
+
+def _lease_policy(rule: dict) -> Policy:
+    targets = {"h10": {"node": "h10", "ip": "10.0.10.10"}}
+    base = {"kind": "lease", "id": "x", "src": "h10", "iface": "eth1"}
+    return Policy.model_validate({"targets": targets, "rules": [{**base, **rule}]})
+
+
+def test_lease_rule_normalises_what_it_expects() -> None:
+    rule = _lease_policy({"subnet": "10.0.10.0/24", "router": "10.0.10.1"}).rules[0]
+    assert (rule.subnet, rule.router, rule.nameservers) == ("10.0.10.0/24", "10.0.10.1", None)
+    ordered = {"nameservers": ["10.0.40.11", "10.0.40.10"]}
+    listed = _lease_policy({"subnet": "10.0.10.0/24", "router": "10.0.10.1", **ordered}).rules[0]
+    # The order is kept: a client asks its nameservers in the order it was given them.
+    assert listed.nameservers == ["10.0.40.11", "10.0.40.10"]
+    guest = {"subnet": "10.0.20.0/24", "router": "10.0.20.1", "nameservers": []}
+    assert _lease_policy(guest).rules[0].nameservers == []
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"subnet": "10.0.10.1/24", "router": "10.0.10.1"},
+        {"subnet": "corp", "router": "10.0.10.1"},
+        {"subnet": "10.0.10.0/24", "router": "gateway"},
+        {"subnet": "10.0.10.0/24", "router": "10.0.10.1", "nameservers": ["srv"]},
+        {"subnet": "10.0.10.0/24", "router": "10.0.10.1", "iface": "eth 1"},
+        {"subnet": "10.0.10.0/24", "router": "10.0.10.1", "src": "h99"},
+        {"subnet": "10.0.10.0/24"},
+    ],
+)
+def test_lease_rule_rejects_what_it_cannot_check(rule: dict) -> None:
+    with pytest.raises(ValidationError):
+        _lease_policy(rule)

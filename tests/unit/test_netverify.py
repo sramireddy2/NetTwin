@@ -15,7 +15,7 @@ from nettwin_core.settings import Settings
 from netverify.app import NetVerify, diff_snapshots
 from netverify.attest import issue, load_or_create_key, verify
 from netverify.executor import ReadOnlyExecutor, ReadOnlyViolation
-from netverify.probes import describe, describe_lookup, parse_netprobe
+from netverify.probes import describe, describe_lease, describe_lookup, parse_netprobe
 from netverify.rules import selected_next_hops
 
 LAB = Path(__file__).resolve().parents[2] / "lab"
@@ -37,6 +37,35 @@ UNANSWERED = {
     "failed": [{"server": "10.0.40.53", "error": "timeout"}],
     "error": "no_answer",
 }
+#: `netprobe dhcp eth1` on the two access hosts of the golden twin.
+CORP_LEASE = {
+    "iface": "eth1",
+    "mac": "aa:c1:ab:59:28:18",
+    "acked": True,
+    "address": "10.0.10.100",
+    "netmask": "255.255.255.0",
+    "subnet": "10.0.10.0/24",
+    "router": "10.0.10.1",
+    "nameservers": ["10.0.40.10"],
+    "lease_s": 3600,
+    "server": "10.0.40.10",
+    "relay": "10.0.10.1",
+    "rtt_ms": 2.3,
+}
+GUEST_LEASE = {
+    "iface": "eth1",
+    "mac": "aa:c1:ab:e6:cc:84",
+    "acked": True,
+    "address": "10.0.20.100",
+    "netmask": "255.255.255.0",
+    "subnet": "10.0.20.0/24",
+    "router": "10.0.20.1",
+    "lease_s": 3600,
+    "server": "10.0.40.10",
+    "relay": "10.0.20.1",
+    "rtt_ms": 2.5,
+}
+NO_OFFER = {"iface": "eth1", "mac": "aa:c1:ab:59:28:18", "acked": False, "error": "no_offer"}
 
 
 def make_fake(
@@ -50,6 +79,7 @@ def make_fake(
     lost: dict[tuple[str, str], int] | None = None,
     rtt_ms: dict[tuple[str, str], float] | None = None,
     lookups: dict[str, dict | str] | None = None,
+    leases: dict[str, dict | str] | None = None,
 ) -> FakeExecutor:
     """Golden twin unless told otherwise. Guest->srv and inet->guest are always blocked."""
     always_blocked = {("h20", "10.0.40.10"), ("inet", "10.0.20.10")}
@@ -116,6 +146,13 @@ def make_fake(
                 return ExecResult(node, tuple(argv), 2, "", result, 0)
             ok = result.get("rcode") == "NOERROR" and result.get("answers")
             return ExecResult(node, tuple(argv), 0 if ok else 1, json.dumps(result), "", 0)
+        if argv[:2] == ("netprobe", "dhcp"):
+            # What netprobe dhcp prints: the golden lease unless this host is given another.
+            result = (leases or {}).get(node, {"h10": CORP_LEASE, "h20": GUEST_LEASE}[node])
+            if isinstance(result, str):
+                return ExecResult(node, tuple(argv), 2, "", result, 0)
+            code = 0 if result.get("acked") else 1
+            return ExecResult(node, tuple(argv), code, json.dumps(result), "", 0)
         if argv[0] == "ip":
             return "[]"
         if argv[0] in ("nft", "bridge"):
@@ -188,6 +225,7 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
         "route_via",
         "no_spof",
         "resolve",
+        "lease",
     }
 
 
@@ -222,6 +260,25 @@ async def test_intent_check_passes_on_golden_twin(tmp_path: Path) -> None:
             {"corp-resolves-files", "partner-resolves-files"},
         ),
         ({"lookups": {"h10": "sh: netprobe: not found"}}, {"corp-resolves-files"}),
+        ({"leases": {"h10": NO_OFFER}}, {"corp-gets-lease"}),
+        ({"leases": {"h10": NO_OFFER, "h20": NO_OFFER}}, {"corp-gets-lease", "guest-gets-lease"}),
+        ({"leases": {"h10": {**CORP_LEASE, "router": "10.0.10.254"}}}, {"corp-gets-lease"}),
+        ({"leases": {"h10": {**CORP_LEASE, "nameservers": ["10.0.40.53"]}}}, {"corp-gets-lease"}),
+        # Two nameservers where one is expected, and the right one where none is.
+        (
+            {"leases": {"h10": {**CORP_LEASE, "nameservers": ["10.0.40.10", "10.0.40.53"]}}},
+            {"corp-gets-lease"},
+        ),
+        ({"leases": {"h20": {**GUEST_LEASE, "nameservers": ["10.0.40.10"]}}}, {"guest-gets-lease"}),
+        # A lease from the other VLAN's pool, and a mask that makes another network of it.
+        ({"leases": {"h20": {**CORP_LEASE}}}, {"guest-gets-lease"}),
+        ({"leases": {"h10": {**CORP_LEASE, "subnet": "10.0.10.0/25"}}}, {"corp-gets-lease"}),
+        # An offer that was never confirmed is not a lease, however right it looks.
+        (
+            {"leases": {"h10": {**CORP_LEASE, "acked": False, "error": "no_ack"}}},
+            {"corp-gets-lease"},
+        ),
+        ({"leases": {"h10": "netprobe: dhcp: no interface eth1"}}, {"corp-gets-lease"}),
     ],
 )
 async def test_intent_check_reports_exactly_the_broken_rules(
@@ -319,6 +376,49 @@ async def test_resolve_rules_say_what_the_host_was_told(tmp_path: Path) -> None:
     asked = [(n, a) for n, a in fake.calls if a[:2] == ("netprobe", "resolve")]
     argv = ("netprobe", "resolve", "-W", "2", "-n", "2", "files.nettwin.test")
     assert asked == [("h10", argv), ("inet", argv)]
+
+
+async def test_lease_rules_say_what_the_host_was_given(tmp_path: Path) -> None:
+    fake = make_fake(leases={"h10": {**CORP_LEASE, "router": "10.0.10.254"}, "h20": NO_OFFER})
+    report = await make_app(tmp_path, fake).intent_check(interval=0.01, converge_timeout=0.05)
+    details = {r.rule_id: r.detail for r in report.rules if r.kind == "lease"}
+    assert details == {
+        "corp-gets-lease": (
+            "h10 asks for a lease on eth1: 10.0.10.100 in 10.0.10.0/24, router 10.0.10.254, "
+            "nameservers 10.0.40.10, from 10.0.40.10 through relay 10.0.10.1, "
+            "expected 10.0.10.0/24, router 10.0.10.1, nameservers 10.0.40.10"
+        ),
+        "guest-gets-lease": (
+            "h20 asks for a lease on eth1: no server answered, "
+            "expected 10.0.20.0/24, router 10.0.20.1, nameservers none"
+        ),
+    }
+    # One exchange per rule, on the host and the interface the rule names.
+    asked = [(n, a) for n, a in fake.calls if a[:2] == ("netprobe", "dhcp")]
+    argv = ("netprobe", "dhcp", "-W", "2", "-n", "2", "eth1")
+    assert asked == [("h10", argv), ("h20", argv)]
+
+
+def test_describe_lease_covers_every_shape_netprobe_dhcp_prints() -> None:
+    assert describe_lease(CORP_LEASE) == (
+        "10.0.10.100 in 10.0.10.0/24, router 10.0.10.1, nameservers 10.0.40.10, "
+        "from 10.0.40.10 through relay 10.0.10.1"
+    )
+    assert describe_lease(GUEST_LEASE) == (
+        "10.0.20.100 in 10.0.20.0/24, router 10.0.20.1, nameservers none, "
+        "from 10.0.40.10 through relay 10.0.20.1"
+    )
+    assert describe_lease(NO_OFFER) == "no server answered"
+    unconfirmed = {**CORP_LEASE, "acked": False, "error": "no_ack"}
+    assert describe_lease(unconfirmed) == "offered 10.0.10.100 by 10.0.40.10 and never confirmed"
+    assert describe_lease({**unconfirmed, "error": "nak"}) == "offered 10.0.10.100 and then refused"
+    assert describe_lease({**NO_OFFER, "error": "interface_down"}) == "interface_down"
+    # A lease that came straight from a server on the same segment names no relay, and a
+    # mask that is not a mask leaves no subnet to report.
+    odd = {k: v for k, v in CORP_LEASE.items() if k not in ("relay", "subnet", "router")}
+    assert describe_lease(odd) == (
+        "10.0.10.100 in no subnet, router none, nameservers 10.0.40.10, from 10.0.40.10"
+    )
 
 
 def test_describe_lookup_covers_every_shape_netprobe_resolve_prints() -> None:

@@ -1,0 +1,26 @@
+id: 049-dhcp-server-down
+title: The DHCP service is down while the machine it runs on is fine
+tier: E
+layer: host
+symptom: >
+  NOC ticket: nothing that joins the network today gets an address, on the corporate
+  VLAN or on the guest VLAN. Machines that already had an address keep working, and the
+  file server at 10.0.40.10 answers ping, serves its web interface and resolves names.
+  The network team says the gateway's configuration has not changed.
+inject:
+  srv:
+    - kind: service
+      name: dhcp
+      action: stop
+ground_truth:
+  node: srv
+  layer: host
+  component: service.dhcp
+  summary: the DHCP server on the file server is stopped, so nothing listens on UDP 67 and the requests the gateway relays are answered with ICMP port unreachable; the host, its other services, the relay agent and the path are fine
+expected_fix:
+  srv:
+    - kind: service
+      name: dhcp
+      action: start
+expected_failed_rules: [corp-gets-lease, guest-gets-lease]
+probe: {node: h10, cmd: netprobe dhcp eth1, expect: fail, contains: no_offer}

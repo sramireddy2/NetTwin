@@ -39,4 +39,6 @@ expected_failed_rules:
   - r3-srv-via-r2
   - r2-corp-via-r3
   - corp-resolves-files
+  - corp-gets-lease
+  - guest-gets-lease
 probe: {node: r3, cmd: show ip ospf neighbor, absent: "Full"}

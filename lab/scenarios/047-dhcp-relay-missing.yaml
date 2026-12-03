@@ -1,0 +1,27 @@
+id: 047-dhcp-relay-missing
+title: New machines on the corporate VLAN get no address
+tier: E
+layer: L3
+symptom: >
+  NOC ticket: laptops plugged into the corporate VLAN this morning never get an address
+  and come up with 169.254 addresses; one was re-imaged twice. Desks with a fixed address
+  work as always: 10.0.10.10 reaches the file server by address and by name. The guest
+  network hands out addresses normally. The server team says the DHCP service is up and
+  has logged no request from the corporate VLAN all day.
+inject:
+  r3:
+    - kind: dhcp_relay
+      iface: eth3.10
+      action: delete
+ground_truth:
+  node: r3
+  layer: L3
+  component: dhcp.relay
+  summary: the gateway no longer relays DHCP on eth3.10, the corporate VLAN's interface, so client broadcasts die on the segment and never reach the server at 10.0.40.10; the relay for the guest VLAN, the server and its pools are fine
+expected_fix:
+  r3:
+    - kind: dhcp_relay
+      iface: eth3.10
+      server: 10.0.40.10
+expected_failed_rules: [corp-gets-lease]
+probe: {node: h10, cmd: netprobe dhcp eth1, expect: fail, contains: no_offer}

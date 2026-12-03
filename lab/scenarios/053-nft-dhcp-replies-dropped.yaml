@@ -1,0 +1,31 @@
+id: 053-nft-dhcp-replies-dropped
+title: DHCP answers dropped at the gateway while the server sees every request
+tier: E
+layer: policy
+symptom: >
+  NOC ticket: since a change that hardens the VLAN gateway against traffic addressed to
+  the gateway itself, nothing that joins the corporate or the guest VLAN gets an address.
+  The server team insists DHCP is healthy: the server logs a request and an offer for
+  every attempt. Machines that already have an address are unaffected, and everything
+  routed through the gateway works.
+inject:
+  r3:
+    - kind: nft_rule
+      action: add
+      table: fw
+      chain: input
+      rule: ip saddr 10.0.40.10 udp dport 67 drop
+ground_truth:
+  node: r3
+  layer: policy
+  component: nft.filter
+  summary: a rule added to r3's input chain drops UDP from the file server to port 67 on the gateway itself, which is where the DHCP server sends its answers for the relay agent to hand to clients; requests are relayed and answered, and every answer dies at the gateway
+expected_fix:
+  r3:
+    - kind: nft_rule
+      action: delete
+      table: fw
+      chain: input
+      rule: ip saddr 10.0.40.10 udp dport 67 drop
+expected_failed_rules: [corp-gets-lease, guest-gets-lease]
+probe: {node: h10, cmd: netprobe dhcp eth1, expect: fail, contains: no_offer}

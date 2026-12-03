@@ -21,7 +21,8 @@ ablation configuration of the benchmark.
 Read the twinlab resource `lab://topology` (ReadMcpResourceTool with server `twinlab`) and
 note nodes, links with both interface names, subnets, OSPF areas, BGP AS numbers, VLANs and
 host addresses, and for each node its `resolver` (the nameserver it is meant to ask) and
-whether it runs `services`. Call `snapshot` and record its id as S0.
+whether it runs `services` (the file server: web, DNS, DHCP; the gateway r3: the DHCP relay
+agent). Call `snapshot` and record its id as S0.
 
 ## 2. Investigate
 Use `run_show_command` across the three layers; prefer filtered commands, output is
@@ -59,6 +60,18 @@ truncated when long, and compare both ends of a link before blaming it.
   10.0.40.10 files.nettwin.test` asks the server directly; `netsvc ctl status` on srv
   shows its records and, under `changed`, what differs from the way it was started. Read
   every address in an answer: one too many fails only some of the time.
+- DHCP, when new machines get no address or one that does not work and hosts with a fixed
+  address are fine. srv is the DHCP server for both access VLANs and r3 relays their
+  requests to it. A machine on VLAN 10 must get an address in 10.0.10.0/24 with router
+  10.0.10.1 and nameserver 10.0.40.10; one on VLAN 20 an address in 10.0.20.0/24 with
+  router 10.0.20.1 and no nameserver. `netprobe dhcp eth1` on h10 or h20 asks for a lease
+  as a new machine would, changes nothing, and reports what it was given, the server and
+  the relay, or `no_offer`. `netsvc ctl status` on r3 lists the relayed interfaces
+  (eth3.10, eth3.20) and their server; on srv it shows the dhcp service, each pool
+  (range, router, dns), the leases and what was `changed`. A lease on the server for a
+  client that got no offer means the answer was lost coming back: it is sent to r3's own
+  address on UDP 67, the `input` chain of r3's filter. A lease with the wrong router or
+  nameserver is the pool on the server.
 
 ## 3. Decide the root cause
 Exactly one RootCause: {node, layer, component, summary}. When two ends disagree, the faulty
@@ -69,9 +82,10 @@ interface.shutdown, ip.address, ip.prefixlen, static.route, bgp.network, bgp.rem
 bgp.maximum_prefix, bgp.route_map, bgp.prefix_list, vlan.access, vlan.trunk,
 vlan.subinterface, nft.rule_order, nft.nat, nft.filter, link.delay, link.loss,
 sysctl.ip_forward, sysctl.iface_forwarding, sysctl.icmp_echo, sysctl.ttl, service.dns,
-service.http, dns.record, dns.resolver; coin one in the same style only if nothing fits.
-layer is L2, L3, policy or host; a fault on an end host's own interface, kernel settings,
-services, DNS records or resolver is layer host, on the node that holds it.
+service.http, dns.record, dns.resolver, service.dhcp, dhcp.pool, dhcp.relay; coin one in
+the same style only if nothing fits. layer is L2, L3, policy or host; a fault on an end
+host's own interface, kernel settings, services, DNS records, DHCP pools or resolver is
+layer host, on the node that holds it, and a DHCP relay on the gateway is layer L3.
 
 ## 4. Change
 Apply the smallest change that restores the design with `apply_config`: one node, typed
@@ -79,8 +93,10 @@ ops (frr_lines are FRR configure-mode lines in order; FRR needs `no ip ospf area
 a new area; netem with action clear removes a delay or loss impairment from the interface
 that carries it; set_sysctl puts a kernel parameter back; service {name, action: start}
 on srv starts a stopped service; dns_record {name, addresses} on srv gives a name exactly
-those addresses; set_resolver {nameservers} on a host sets the servers it asks), nothing
-beyond what the root cause names. Read the returned diff; if it touched
+those addresses; set_resolver {nameservers} on a host sets the servers it asks;
+dhcp_pool {subnet, first, last, router, nameservers} on srv replaces the whole pool of a
+subnet, so give every field; dhcp_relay {iface, server} on r3 makes an interface relay to
+the server), nothing beyond what the root cause names. Read the returned diff; if it touched
 more than intended, `rollback` to S0 and apply tighter ops. Record change_ids and S1, the
 after snapshot id of the last change. Check the direct effect with one show command.
 

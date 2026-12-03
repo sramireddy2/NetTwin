@@ -7,7 +7,8 @@ DF set at the required size, or a TCP connect. Probes run concurrently.
 per source and destination pair gives both the loss and the average round trip.
 
 A `resolve` rule is one lookup from the source host through the nameservers in its own
-resolver configuration.
+resolver configuration. A `lease` rule is one DHCP exchange from the source host, by
+broadcast on the interface the rule names.
 
 Every probe is `netprobe`, the twin's own tool (lab/netkit). It answers with one line of
 JSON, so nothing here reads meaning out of text meant for people, and it reports what the
@@ -23,7 +24,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from nettwin_core.executor import Executor
-from nettwin_core.policy import PathMtuRule, Policy, ReachRule, ResolveRule
+from nettwin_core.policy import LeaseRule, PathMtuRule, Policy, ReachRule, ResolveRule
 
 PROBE_TIMEOUT = 20.0
 #: 400 echo requests 5 ms apart: two seconds on the wire, enough to tell 3% loss from none.
@@ -212,5 +213,64 @@ async def lookup(executor: Executor, policy: Policy, rule: ResolveRule) -> Looku
         argv=argv,
         answers=answers,
         detail=describe_lookup(measured),
+        measured=measured,
+    )
+
+
+class Lease(BaseModel):
+    """What one DHCP exchange from a host ended in. `measured` is None when it did not run."""
+
+    src: str
+    iface: str
+    argv: list[str]
+    acked: bool = False
+    subnet: str = ""
+    router: str = ""
+    nameservers: list[str] = []
+    detail: str = ""
+    measured: dict[str, Any] | None = None
+
+
+def lease_argv(rule: LeaseRule) -> list[str]:
+    return ["netprobe", "dhcp", "-W", "2", "-n", "2", rule.iface]
+
+
+def describe_lease(measured: dict[str, Any]) -> str:
+    """One line of evidence from a `netprobe dhcp` result."""
+    error = measured.get("error")
+    if error == "no_offer":
+        return "no server answered"
+    address = measured.get("address") or "no address"
+    if error == "no_ack":
+        return f"offered {address} by {measured.get('server') or 'a server'} and never confirmed"
+    if error == "nak":
+        return f"offered {address} and then refused"
+    if error or not measured.get("acked"):
+        return str(error or "no lease")
+    given = f"{address} in {measured.get('subnet') or 'no subnet'}"
+    given += f", router {measured.get('router') or 'none'}"
+    servers = measured.get("nameservers") or []
+    given += f", nameservers {', '.join(servers) if servers else 'none'}"
+    via = f" through relay {measured['relay']}" if measured.get("relay") else ""
+    return f"{given}, from {measured.get('server') or 'an unnamed server'}{via}"
+
+
+async def lease(executor: Executor, policy: Policy, rule: LeaseRule) -> Lease:
+    """Ask for a lease from the rule's source host, the way a new machine there would."""
+    argv = lease_argv(rule)
+    res = await executor.exec(policy.targets[rule.src].node, argv, timeout=PROBE_TIMEOUT)
+    measured = parse_netprobe(res.stdout)
+    if measured is None:
+        lines = [ln for ln in (res.stdout + res.stderr).splitlines() if ln.strip()]
+        return Lease(src=rule.src, iface=rule.iface, argv=argv, detail=lines[-1] if lines else "")
+    return Lease(
+        src=rule.src,
+        iface=rule.iface,
+        argv=argv,
+        acked=measured.get("acked") is True,
+        subnet=str(measured.get("subnet") or ""),
+        router=str(measured.get("router") or ""),
+        nameservers=[str(a) for a in measured.get("nameservers") or []],
+        detail=describe_lease(measured),
         measured=measured,
     )

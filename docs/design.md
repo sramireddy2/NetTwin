@@ -135,7 +135,9 @@ Tools:
   `NftRule(action, table, chain, rule)`, `Netem(iface, delay_ms, jitter_ms, loss_pct)` for a link that is
   up but slow or lossy, `SetSysctl(key, value)` for a short list of tracked kernel parameters,
   `Service(name, action)` and `DnsRecord(name, addresses)` for the node that runs the file server's
-  services, `SetResolver(nameservers)` for a host's resolv.conf. Service and resolver operations are
+  services, `SetResolver(nameservers)` for a host's resolv.conf, `DhcpPool(subnet, first, last, router,
+  nameservers)` for the DHCP server and `DhcpRelay(iface, server)` for the gateway's relay agent.
+  Service and resolver operations are
   refused on a node whose services or resolver the twin does not track, because no snapshot would record
   the change. Every apply auto-snapshots before and after and returns the
   running-config diff it produced. The agent never authors the exported diff; the server computes it.
@@ -163,7 +165,8 @@ Owns: judgement. Separate process, separate codebase directory, read-only docker
   `bgp_established(pairs)`, `no_route_leak(node, prefixes)`, `route_via(node, prefix, next hop)`,
   `loss(src, dst, max percent)`, `latency(src, dst, max average ms)`,
   `resolve(src, name, expected addresses)`, which looks the name up from the host through the
-  nameservers in its own resolv.conf.
+  nameservers in its own resolv.conf, and `lease(src, iface, subnet, router, nameservers)`, which
+  asks for a DHCP lease from the host by broadcast and checks what it is given.
 - `wait_converged(timeout)`: polls OSPF/BGP state until stable. Every check calls this first.
 - On an all-pass result it returns an `attestation` = HMAC(snapshot_id, policy hash, timestamp) with a key
   shared with `twinlab`. That is what lets `twinlab` refuse to export unverified changes without trusting the
@@ -326,6 +329,13 @@ record points at the wrong address, is missing or has a dead address next to the
 nameserver that is not there, a filter drops DNS answers only, and the web service is stopped while the
 ticket blames a firewall. These need the `Service`, `DnsRecord` and `SetResolver` operations, a service
 process that can be changed while it runs (`netsvc ctl`), and the `resolve` rule.
+
+Address assignment belongs to the same tier. Hosts keep their fixed addresses, so nothing else in the
+twin moves, and the question the policy asks is whether a machine plugged into an access VLAN would be
+given a working configuration. The faults: the gateway no longer relays one VLAN, or relays it to a
+server that is not there; the DHCP server is stopped; a pool is missing, or hands out the wrong default
+router or name server; a filter on the gateway drops the server's answers. These need a DHCP server and
+a relay agent (both in `netsvc`), the `DhcpPool` and `DhcpRelay` operations, and the `lease` rule.
 
 ## 7. Repository layout
 

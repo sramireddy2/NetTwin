@@ -10,11 +10,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from nettwin_core import sysctl
 from nettwin_core.executor import Executor
 from nettwin_core.models import NodeState, Snapshot
-from nettwin_core.ops import RESOLV_CONF, netem_args, resolv_conf
+from nettwin_core.ops import RESOLV_CONF, netem_args, pool_words, resolv_conf
 from nettwin_core.snapshot import (
     MGMT_IFACES,
     ROUTER_ROLES,
@@ -35,7 +36,9 @@ from nettwin_core.snapshot import (
     normalise_qdiscs,
     normalise_routes,
     normalise_running_config,
+    pool_overrides,
     record_overrides,
+    relay_overrides,
     stopped_services,
     sysctl_overrides,
     vlan_links,
@@ -65,7 +68,9 @@ __all__ = [
     "normalise_qdiscs",
     "normalise_routes",
     "normalise_running_config",
+    "pool_overrides",
     "record_overrides",
+    "relay_overrides",
     "stopped_services",
     "sysctl_overrides",
     "vlan_links",
@@ -271,11 +276,15 @@ def plan_kernel_restore(
     return cmds
 
 
-def plan_service_restore(current: NodeState, target: NodeState) -> list[Command]:
-    """Start and stop services and set DNS records until the node reports what `target` did.
+_ABSENT: Any = object()
 
-    A name that differs now and did not in `target` goes back to what the server was
-    started with; only the server knows what that was, so it is asked to reset the name.
+
+def plan_service_restore(current: NodeState, target: NodeState) -> list[Command]:
+    """Start and stop services and set DNS records, DHCP pools and relays until the node
+    reports what `target` did.
+
+    Something that differs now and did not in `target` goes back to what the server was
+    started with; only the server knows what that was, so it is asked to reset it.
     """
     cmds: list[Command] = []
     cur_stopped, tgt_stopped = stopped_services(current), stopped_services(target)
@@ -293,6 +302,29 @@ def plan_service_restore(current: NodeState, target: NodeState) -> list[Command]
             cmds.append(Command(["netsvc", "ctl", "record", "set", name, *tgt_records[name]]))
         else:
             cmds.append(Command(["netsvc", "ctl", "record", "del", name]))
+    cur_pools, tgt_pools = pool_overrides(current), pool_overrides(target)
+    for subnet in sorted(set(cur_pools) | set(tgt_pools)):
+        want = tgt_pools.get(subnet, _ABSENT)
+        if cur_pools.get(subnet, _ABSENT) == want:
+            continue
+        if want is _ABSENT:
+            cmds.append(Command(["netsvc", "ctl", "pool", "reset", subnet]))
+        elif want is None:
+            cmds.append(Command(["netsvc", "ctl", "pool", "del", subnet]))
+        else:
+            words = pool_words(want["range"], want["router"], want["dns"], want["lease_s"])
+            cmds.append(Command(["netsvc", "ctl", "pool", "set", subnet, *words]))
+    cur_relays, tgt_relays = relay_overrides(current), relay_overrides(target)
+    for iface in sorted(set(cur_relays) | set(tgt_relays)):
+        server = tgt_relays.get(iface, _ABSENT)
+        if cur_relays.get(iface, _ABSENT) == server:
+            continue
+        if server is _ABSENT:
+            cmds.append(Command(["netsvc", "ctl", "relay", "reset", iface]))
+        elif server is None:
+            cmds.append(Command(["netsvc", "ctl", "relay", "del", iface]))
+        else:
+            cmds.append(Command(["netsvc", "ctl", "relay", "set", iface, server]))
     return cmds
 
 
