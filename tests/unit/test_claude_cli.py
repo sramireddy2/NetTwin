@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,7 @@ def test_prompt_and_argv_shape(tmp_path: Path) -> None:
     argv = runner.argv()
     assert argv[:2] == ["claude-bin", "-p"]
     assert "--strict-mcp-config" in argv and "--verbose" in argv
+    assert argv[argv.index("--setting-sources") + 1] == "project"
     assert argv[argv.index("--model") + 1] == "sonnet"
     assert argv[argv.index("--max-turns") + 1] == "60"
     assert "mcp__twinlab,mcp__netverify,Agent" in argv[argv.index("--allowedTools") + 1]
@@ -174,6 +176,30 @@ async def test_run_stops_the_matrix_when_the_cli_is_unavailable(tmp_path: Path) 
 
     runner = ClaudeCliRunner(CallableAdmin(_inject, dict), cli="c", cwd=tmp_path, spawn=logged_out)
     with pytest.raises(RunnerUnavailable, match="authentication"):
+        await runner.run(_ctx())
+
+
+async def test_run_stops_the_matrix_when_the_api_cannot_be_reached(tmp_path: Path) -> None:
+    text = "API Error: Can't reach the API server - check your internet or DNS (ENOTFOUND)"
+    offline = [
+        json.dumps({"type": "system", "subtype": "init", "model": "claude-sonnet-5"}),
+        json.dumps(
+            {
+                "type": "assistant",
+                "error": "server_error",
+                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]},
+            }
+        ),
+        json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": text}),
+    ]
+
+    async def no_network(
+        argv: list[str], stdin: str, cwd: Path, timeout: float
+    ) -> tuple[int, list[str], str]:
+        return 1, offline, ""
+
+    runner = ClaudeCliRunner(CallableAdmin(_inject, dict), cli="c", cwd=tmp_path, spawn=no_network)
+    with pytest.raises(RunnerUnavailable, match="reach the API server"):
         await runner.run(_ctx())
 
 

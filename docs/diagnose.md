@@ -91,7 +91,8 @@ uv run netbench run --runner claude --model sonnet --skill diagnose --scenarios 
 
 Per scenario the harness resets, injects, then runs
 `claude -p --output-format stream-json --verbose --model <m> --mcp-config .mcp.json
---strict-mcp-config --allowedTools mcp__twinlab,mcp__netverify,Agent,... --max-turns 60`
+--strict-mcp-config --setting-sources project --allowedTools mcp__twinlab,mcp__netverify,Agent,...
+--max-turns 60`
 with `/diagnose <symptom>` on stdin, from the repository root so `.claude/` and `.mcp.json`
 load. The whole event stream is saved under `results/<matrix>/transcripts/<scenario>.jsonl`
 (git-ignored); tool calls per server, subagents launched, turns, tokens and the CLI's cost
