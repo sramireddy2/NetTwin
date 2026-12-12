@@ -103,7 +103,9 @@ flowchart TB
 
 ## Results
 
-I ran the first 22 scenarios once per setup, with Claude Sonnet 5 through the Claude Code CLI and with one local model through Ollama, and scored each run from the twin's actual state afterwards, never from what the agents said they did.
+I ran every scenario once per setup with Claude Sonnet 5 through the Claude Code CLI, and the first 22 also with one local model through Ollama. Each run is scored from the twin's actual state afterwards, never from what the agents said they did. The scenarios were run in two rounds, the first 22 and then the 31 added later, and the agents' instructions and the policy changed in between, so the two tables are two experiments and not one.
+
+**Round one: scenarios 001 to 022**
 
 | Setup | Found the planted cause | Fix correct | Checked by the verifier | Median time |
 |---|:---:|:---:|:---:|:---:|
@@ -113,15 +115,27 @@ I ran the first 22 scenarios once per setup, with Claude Sonnet 5 through the Cl
 | One agent, verifier off | 82% | 91% | off | 1.2 min |
 | Local qwen2.5-coder 7B on a CPU | 0 of 21 faults | 0 of 21 | 0% | 15 min |
 
+**Round two: scenarios 023 to 053**
+
+| Setup | Found the planted cause | Fix correct | Checked by the verifier | Median time |
+|---|:---:|:---:|:---:|:---:|
+| Agent team with verifier | 97% | **100%** | **100%** | 4.8 min\* |
+| Agent team, verifier off | 97% | **100%** | off | 2.7 min |
+| One agent with verifier | 97% | **100%** | **100%** | 2.1 min\* |
+| One agent, verifier off | 97% | 97% | off | 1.1 min |
+
+\* All of the team row and about half of the one-agent row were measured while the lab was answering slowly, before a fix that the other two rows had. These two times are too high by an amount I did not measure.
+
 What I took away from it:
 
 - **The verifier earns its place.** With the verifier off, both setups "fixed" the missing guest NAT rule by advertising the guest subnet to the ISP. That is a route leak the policy forbids, and both reported the incident closed. With the verifier on, no wrong fix ever reached the approval step; the recording above shows it catching exactly that mistake. [docs/demo.md](docs/demo.md) replays both benchmark runs side by side.
 - **A team is more accurate, one agent is faster.** The team found the planted cause in 20 of 22 scenarios and the single agent in 18, but the single agent took about half as long. Twice it "fixed" a mismatched link by changing the healthy router to match the broken one.
 - **Models have habits.** Every setup, five times out of five, worked around a missing BGP `network` statement instead of restoring it. Traffic flowed and the verifier passed, but it wasn't the actual cause. Scoring the root cause separately from "does it work now" is what makes that visible.
 - **Trust the network, not the report.** One early batch scored 91% on root cause and looked like the best setup, but it had fixed almost nothing: a wording slip in the skill told the agent to skip the change step. Scoring from the twin caught it; a self-reported score would have missed it.
+- **Round two mostly agreed, with one exception.** Of 124 runs, 123 ended in a correct fix. The one that did not was a single agent with the verifier off: it found the cause, made a change, saw the BGP session still down, wrote that it would recover by itself, and stopped there. With the verifier on, all 62 fixes were correct and checked. The exception is the team's edge in accuracy, which did not repeat: each setup found the planted cause in 30 of 31 scenarios, and the team made more changes than the fix needed on three scenarios in each of its two setups, where the single agent made exactly one. A new habit showed up too: where a hardening change had turned on OSPF authentication at one end of a link, every setup finished the job on the other router instead of undoing it. The link came back, but that is not the configuration the network had before.
 - **A small local model isn't there yet.** With the same tools and instructions, a 7B model on a laptop CPU spent its turns reading show commands and never proposed a change, on any scenario. It never looked at a firewall rule either, even on the three firewall faults. Its only pass was the no-fault control, which doing nothing passes by design.
 
-Honest limits: scenarios 023 to 053 were added after this table and are verified in the lab but not yet run against the models, so every number above is over the first 22. One run per scenario and setup, so single-scenario differences are anecdotes and only the overall pattern is a result. "Back to the original config" is a text comparison, so an equivalent rule written in another order counts as different. Three of the 96 Claude runs stalled in the CLI and count as errors. The policy layer is nftables and FRR filters, not vendor ACL syntax. The full tables, per-scenario marks and every lesson the lab taught are in [docs/lab-notes.md](docs/lab-notes.md).
+Honest limits: one run per scenario and setup, so single-scenario differences are anecdotes and only the overall pattern is a result. The two rounds differ in scenarios, agent instructions and policy, so the higher scores in round two do not show that anything improved. The local model was only run in round one. Times in round two are not comparable with round one, and within round two the two verifier rows are inflated as marked, so that table does not show what the verifier costs in time. "Back to the original config" is a text comparison, so an equivalent rule written in another order counts as different. Three of the 96 Claude runs in round one stalled in the CLI and count as errors; none of the 124 in round two did. The policy layer is nftables and FRR filters, not vendor ACL syntax. The full tables, per-scenario marks and every lesson the lab taught are in [docs/lab-notes.md](docs/lab-notes.md).
 
 ## Try it yourself
 
