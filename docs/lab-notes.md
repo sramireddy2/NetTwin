@@ -1133,3 +1133,81 @@ scenarios (servers in bench mode, the earlier 46 runs kept):
 
 The new runs took 23 to 27 s each. No model has been run on 047 to 053 yet; like 023 to
 046 they belong in a new matrix, because the role files and skills changed with them.
+
+## Matrix v2: Sonnet 5 on scenarios 023 to 053
+
+The 31 scenarios added in M12 to M16 had only ever been run by the fake agent. Matrix v2
+runs them on `claude-sonnet-5` with the same four configurations as v1: the team and the
+single agent, each with and without the verifier. One trial each, 124 runs, on 2026-12-06
+and 07, servers in bench mode, golden snapshot `e4a6c253d114` throughout. It is a separate
+matrix from v1 because the role files, the skills and the intent policy changed with the
+new scenarios; the two tables are not one experiment.
+
+| Config | Runs | Root cause | Fix correct | Verified | No collateral | Minimal | Errors | Mean s | Golden |
+|---|---|---|---|---|---|---|---|---|---|
+| claude-diagnose-sonnet (team, verifier) | 31 | 97% | 100% | 100% | 100% | 87% | 0 | 302 | 87% |
+| claude-diagnose-sonnet-noverify | 31 | 97% | 100% | 0% | 100% | 87% | 0 | 185 | 84% |
+| claude-diagnose-solo-sonnet (verifier) | 31 | 97% | 100% | 100% | 100% | 97% | 0 | 133 | 94% |
+| claude-diagnose-solo-sonnet-noverify | 31 | 97% | 97% | 0% | 97% | 97% | 0 | 99 | 90% |
+
+Median duration 286, 160, 124 and 65 s in the same order.
+
+What missed a mark:
+
+- 028 (BGP maximum-prefix), solo without the verifier, is the only wrong fix in 124 runs.
+  The diagnosis was right. The change was `neighbor 203.0.113.2 maximum-prefix 10`. The
+  agent then saw the session still at `Idle (PfxCt)`, wrote that it would come back on its
+  own retry timer, and stopped there. It had not come back when the harness checked, and
+  the three internet rules were failing. The report says all of this plainly and calls the
+  change unverified, so nothing was hidden; there was just nothing to make the agent wait
+  and look again. The same agent with the verifier wrote `no ... maximum-prefix 1` and a
+  new limit of 2 and passed.
+- 024 (OSPF authentication on one end) was fixed in all four rows by giving r4 the missing
+  key, not by taking the authentication off r1, which is what golden has. The adjacency
+  comes back and every rule passes, so the fix counts; it is not the minimal change and the
+  configuration is not golden's. The team named r1 as the cause both times, the single
+  agent named r4 both times, and that is the solo rows' one wrong root cause each.
+- The team's other two wrong root causes are tags, not diagnoses: 030 (verifier on) and 040
+  (verifier off) describe the planted nftables rule exactly and label it `nft.rule_order`
+  where the scenario says `nft.filter`.
+- The team over-repairs. 029: two operations where one deletion is enough. 036: four
+  sysctls set back where the scenario changed one. 053: three operations for one rule. The
+  single agent made the one expected change in all of these.
+- 039 (a host with a low TTL) is the slow one in every row: 817 s for the team, and 886 s
+  and 90 turns for the single agent without the verifier, all ending in a correct fix.
+
+No run broke anything it was not asked to touch, apart from 028 above, and there were no
+timeouts or runner errors.
+
+### How the runs were made, and a caveat on the times
+
+The first attempt at this matrix was thrown away. Two things were wrong with it.
+
+The headless CLI was loading a plugin installed in my own user settings into every run: two
+session-start hooks and several kilobytes of unrelated context that the v1 runs did not
+have. The runner now passes `--setting-sources project`, so a run sees the repository's
+agents and skills and nothing from the machine it happens to run on. All 124 transcripts
+show the same CLI version, no hook events and no user-level plugin; four runs list a plugin
+built into the CLI itself that the others do not.
+
+The laptop also went into standby in the middle of runs, and one stretch without network
+was recorded as four model failures. The runner now treats "can't reach the API" like a
+usage limit and stops the matrix instead of scoring it. For this matrix each run was
+started on its own, and a run with a minute or more of standby inside it was repeated:
+team 023 was run twice for that reason and its first attempt discarded. Team 039 had six
+seconds of standby inside it and was kept.
+
+The times need a caveat. For much of the first evening commands in the twin were slow, at
+the worst more than a second for a `docker exec` that takes 60 ms otherwise. The lab was
+healthy. The docker client searches every folder on `PATH` on each call, WSL appends the
+Windows `PATH` (44 folders here), and lookups across that boundary were taking about 20 ms
+each. `lab/scripts/serve.sh` now drops the `/mnt/` folders before it starts the
+servers. The fix went in after the team row with the verifier and after 023 to 037 of the
+solo row with the verifier; the rest of that row and both rows without the verifier ran
+after it. For the single agent the time per turn went from about 7.5 to 10 s before it to
+about 5.5 to 6.5 s after. So the two verifier rows are slower than they would be today by
+an amount I did not measure, the difference between verifier on and off in the table is
+larger than the verifier's real cost, and none of these times should be set against v1's,
+which ran with the same `PATH` in an unknown state. Scores do not depend on any of this.
+Turn counts do not either: median 18 turns for the single agent with the verifier and 12
+without; the team's 7 and 8 count the orchestrator only, not the agents it launches.

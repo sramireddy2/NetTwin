@@ -45,7 +45,7 @@ _REPORT_RE = re.compile(r"\{\s*\"root_cause\"\s*:.*\}", re.DOTALL)
 #: Errors that mean the CLI, not the agent, failed: stop the matrix rather than score them.
 _UNAVAILABLE_RE = re.compile(
     r"authentication|not logged in|log in|rate.?limit|usage limit|hit your limit|"
-    r"limit reached|overloaded|quota",
+    r"limit reached|overloaded|quota|can.t reach the api|check your internet",
     re.IGNORECASE,
 )
 
@@ -337,6 +337,10 @@ class ClaudeCliRunner:
             "--mcp-config",
             ".mcp.json",
             "--strict-mcp-config",
+            # Project settings only: plugins, hooks and skills installed for the user would
+            # otherwise load into every run and differ from one machine to the next.
+            "--setting-sources",
+            "project",
             "--allowedTools",
             ",".join(self.allowed_tools),
             "--max-turns",

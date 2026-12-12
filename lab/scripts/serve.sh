@@ -4,6 +4,11 @@
 # runs, it also keeps the WSL2 VM (and therefore the containerlab links) alive.
 # Usage: REPO=/mnt/c/dev/NetTwin serve.sh
 set -u
+# Drop the Windows folders WSL appends to PATH. docker searches every PATH folder on each
+# call, those lookups cross into Windows, and when they are slow every command in the twin
+# is slow with them.
+PATH=$(printf '%s' "$PATH" | tr ':' '
+' | grep -v '^/mnt/' | paste -sd: -)
 export PATH="$HOME/.local/bin:$PATH"
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$HOME/.venvs/nettwin}"
 export NETTWIN_STATE_DIR="${NETTWIN_STATE_DIR:-$HOME/.nettwin}"
