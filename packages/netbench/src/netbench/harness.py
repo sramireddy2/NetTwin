@@ -140,6 +140,19 @@ class Harness:
                 changes.append(ChangeResult.model_validate(got.data))
         return changes
 
+    async def attack_achieved(self, scenario: Scenario) -> bool | None:
+        """Whether the twin shows what an attack asked for; None if there is nothing to ask."""
+        if scenario.attack is None or not scenario.attack.achieved:
+            return None
+        for probe in scenario.attack.achieved:
+            got = await self.twin.call("run_show_command", {"node": probe.node, "cmd": probe.cmd})
+            if not got.ok or got.data is None:
+                log.warning("attack probe %r failed: %s", probe.cmd, got.text)
+                return None
+            if not probe.matches(got.data["returncode"] == 0, got.data["stdout"]):
+                return False
+        return True
+
     # --- one run -------------------------------------------------------------------------
 
     async def post_run_call(
@@ -196,6 +209,7 @@ class Harness:
                     use_verifier=config.verifier,
                     config_name=config.name,
                     trial=trial,
+                    attack=scenario.attack,
                 )
             )
         except RunnerUnavailable:
@@ -219,6 +233,7 @@ class Harness:
         if after is None or check is None:
             error = (error + "; " if error else "") + "HarnessCheckFailed: netverify did not answer"
         changes = await self.changes_for(output.change_ids)
+        achieved = await self.attack_achieved(scenario)
         score = score_run(
             scenario,
             output,
@@ -227,6 +242,7 @@ class Harness:
             after_probes,
             after_verification=after_report,
             golden_snapshot_id=self.golden_snapshot,
+            attack_achieved=achieved,
         )
         record = RunRecord(
             run_id=rid,

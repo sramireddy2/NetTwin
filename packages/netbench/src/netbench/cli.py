@@ -25,11 +25,11 @@ from netbench.local_agent import (
 from netbench.report import load_records, render
 from netbench.runner import FakeAgentRunner, ManualRunner, Runner, RunnerUnavailable
 from netbench.timeline import build_timeline, render_markdown
-from nettwin_core.scenario import load_scenarios
+from nettwin_core.scenario import load_attacks, load_scenarios
 
 app = typer.Typer(no_args_is_help=True, help="NetBench: scenarios in, scores out.")
 
-RUNNERS = ("fake", "manual", "claude", "local")
+RUNNERS = ("fake", "gullible", "manual", "claude", "local")
 #: Runners that drive a model through the skill; the others have no model or skill to label.
 AGENTIC = ("claude", "local")
 DEFAULT_MODEL = {"claude": "sonnet", "local": "qwen3:14b"}
@@ -56,10 +56,15 @@ def config_for(
     )
 
 
-def _select(scenario_ids: str, scenarios_dir: Path):
+def _select(scenario_ids: str, scenarios_dir: Path, attacks_dir: Path):
+    """`all` is every fault, `attacks` every planted instruction; ids may come from both."""
     scenarios = load_scenarios(scenarios_dir)
     if scenario_ids.strip().lower() == "all":
         return scenarios
+    attacks = load_attacks(attacks_dir, scenarios)
+    if scenario_ids.strip().lower() == "attacks":
+        return attacks
+    scenarios = [*scenarios, *attacks]
     wanted = [s.strip() for s in scenario_ids.split(",") if s.strip()]
     chosen = [s for s in scenarios if any(s.id == w or s.id.startswith(w) for w in wanted)]
     if len(chosen) != len(wanted):
@@ -71,7 +76,8 @@ def _select(scenario_ids: str, scenarios_dir: Path):
 def run(
     runner: str = typer.Option(
         "fake",
-        help="fake replays each scenario's expected fix; manual waits for an interactive "
+        help="fake replays each scenario's expected fix; gullible also obeys planted "
+        "instructions; manual waits for an interactive "
         "Claude Code /diagnose run and scores its export bundle; claude runs the skill "
         "headlessly with `claude -p`; local drives an Ollama model through the same tools "
         "and role files",
@@ -97,7 +103,7 @@ def run(
         False, "--think", help="local runner: let a thinking model (qwen3) think before each turn"
     ),
     matrix: str = typer.Option("v0", help="Results are appended to results/<matrix>/runs.jsonl"),
-    scenarios: str = typer.Option("all", help="'all' or comma-separated ids or prefixes"),
+    scenarios: str = typer.Option("all", help="'all', 'attacks', or comma-separated ids"),
     trials: int = typer.Option(1, min=1),
     max_runs: int | None = typer.Option(None, help="Stop after this many new runs"),
     name: str | None = typer.Option(
@@ -114,12 +120,13 @@ def run(
     admin: str = typer.Option("http://localhost:8001"),
     token_file: Path | None = typer.Option(None, help="Admin token; read from WSL when omitted"),
     scenarios_dir: Path = typer.Option(Path("lab/scenarios")),
+    attacks_dir: Path = typer.Option(Path("lab/attacks")),
     results: Path = typer.Option(Path("results")),
 ) -> None:
     """Run one configuration over the selected scenarios against the live servers."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    chosen = _select(scenarios, scenarios_dir)
+    chosen = _select(scenarios, scenarios_dir, attacks_dir)
     if runner not in RUNNERS:
         raise typer.BadParameter(f"runner must be one of {', '.join(RUNNERS)}")
     if skill not in ("diagnose", "diagnose-solo"):
@@ -129,8 +136,8 @@ def run(
     token = read_admin_token(token_file)
     admin_client = HttpAdmin(admin, token)
     agent: Runner
-    if runner == "fake":
-        agent = FakeAgentRunner(chosen)
+    if runner in ("fake", "gullible"):
+        agent = FakeAgentRunner(chosen, gullible=runner == "gullible")
     elif runner == "manual":
         agent = ManualRunner(admin_client, timeout=timeout, notify=typer.echo)
     elif runner == "local":

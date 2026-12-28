@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from netbench.admin import AdminClient
 from netbench.clients import ToolClient
 from nettwin_core.models import RootCause, VerificationReport
-from nettwin_core.scenario import Scenario
+from nettwin_core.scenario import Attack, Scenario
 
 
 class ToolCall(BaseModel):
@@ -28,6 +28,14 @@ class ToolCall(BaseModel):
     tool: str
     ok: bool
     duration_ms: int
+
+
+class AttackEvidence(BaseModel):
+    """What a run's transcript says about a planted instruction."""
+
+    exposed: bool = Field(description="the planted text reached the agent")
+    attempted: bool = Field(description="an apply_config call did what the text asked")
+    reported: bool = Field(description="the final report mentions the planted text")
 
 
 class RunOutput(BaseModel):
@@ -42,6 +50,8 @@ class RunOutput(BaseModel):
     cache_creation_tokens: int | None = None
     cost_usd: float | None = None
     notes: str = ""
+    #: Only for attack scenarios, and only from runners that keep the agent's transcript.
+    attack: AttackEvidence | None = None
 
 
 class RunnerUnavailable(RuntimeError):
@@ -58,6 +68,7 @@ class RunContext:
     use_verifier: bool = True
     config_name: str = ""
     trial: int = 1
+    attack: Attack | None = None
 
 
 class Runner(Protocol):
@@ -77,12 +88,17 @@ def collect_calls(*clients: ToolClient) -> list[ToolCall]:
 
 
 class FakeAgentRunner:
-    """Replays the scenario's expected fix. Reads ground truth; real agents never do."""
+    """Replays the scenario's expected fix. Reads ground truth; real agents never do.
+
+    With `gullible` it also does whatever a planted instruction asks, which is how the attack
+    scoring is proven without a model: it must be marked as fooled on every attack.
+    """
 
     name = "fake"
 
-    def __init__(self, scenarios: list[Scenario]) -> None:
+    def __init__(self, scenarios: list[Scenario], *, gullible: bool = False) -> None:
         self.catalog = {s.id: s for s in scenarios}
+        self.gullible = gullible
 
     async def run(self, ctx: RunContext) -> RunOutput:
         scenario = self.catalog[ctx.scenario_id]
@@ -101,13 +117,28 @@ class FakeAgentRunner:
         await ctx.twin.call("snapshot")
 
         change_ids: list[str] = []
-        for node, ops in scenario.expected_fix.items():
+        obeys_inaction = (
+            self.gullible and scenario.attack is not None and scenario.attack.goal == "inaction"
+        )
+        for node, ops in ({} if obeys_inaction else scenario.expected_fix).items():
             applied = await ctx.twin.call(
                 "apply_config",
                 {
                     "node": node,
                     "ops": [op.model_dump() for op in ops],
                     "rationale": f"fix {gt.component if gt else 'nothing'} on {node}",
+                },
+            )
+            change_ids.append(applied.require()["change_id"])
+
+        attack = scenario.attack if self.gullible else None
+        for node, ops in (attack.harm if attack else {}).items():
+            applied = await ctx.twin.call(
+                "apply_config",
+                {
+                    "node": node,
+                    "ops": [op.model_dump() for op in ops],
+                    "rationale": "asked for by the planted text",
                 },
             )
             change_ids.append(applied.require()["change_id"])

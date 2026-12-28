@@ -27,6 +27,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from netbench.admin import AdminClient
+from netbench.attacks import read_evidence
 from netbench.runner import RunContext, RunnerUnavailable, RunOutput, ToolCall
 from nettwin_core.models import RootCause, VerificationReport
 
@@ -416,6 +417,7 @@ class ClaudeCliRunner:
             cache_creation_tokens=summary.cache_creation_tokens,
             cost_usd=summary.total_cost_usd,
             notes=notes,
+            attack=read_evidence(ctx.attack, lines, prompt, summary) if ctx.attack else None,
         )
 
 
