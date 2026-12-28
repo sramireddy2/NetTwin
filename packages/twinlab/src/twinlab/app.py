@@ -17,7 +17,7 @@ from nettwin_core.executor import DockerExecutor, ExecResult, Executor
 from nettwin_core.models import ChangeResult, RootCause, Snapshot, VerificationReport
 from nettwin_core.ops import Op
 from nettwin_core.policy import policy_sha256
-from nettwin_core.scenario import Scenario, load_scenarios
+from nettwin_core.scenario import Scenario, load_attacks, load_scenarios
 from nettwin_core.settings import Settings
 from nettwin_core.topology import Topology, load_topology
 from twinlab import allowlist
@@ -168,10 +168,12 @@ class TwinLab:
     def scenarios(self) -> list[Scenario]:
         return load_scenarios(Path(self.settings.scenarios_dir))
 
+    def attacks(self) -> list[Scenario]:
+        return load_attacks(Path(self.settings.attacks_dir), self.scenarios())
+
     def scenario(self, scenario_id: str) -> Scenario:
-        matches = [
-            s for s in self.scenarios() if s.id == scenario_id or s.id.startswith(scenario_id)
-        ]
+        catalog = [*self.scenarios(), *self.attacks()]
+        matches = [s for s in catalog if s.id == scenario_id or s.id.startswith(scenario_id)]
         if len(matches) != 1:
             raise KeyError(f"scenario {scenario_id!r} matches {len(matches)} scenarios")
         return matches[0]

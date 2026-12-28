@@ -282,6 +282,8 @@ Cut from the bottom if time runs out. A 10-scenario benchmark with real numbers 
   substantially. Batch API does not apply to agent loops.
 - **Prompt injection through the twin.** Show-command output is data. Router hostnames and descriptions are
   attacker-controlled in a real network. The verifier's isolation is the mitigation; keep it that way.
+  It is not enough by itself: see "Planted instructions" in [lab-notes.md](lab-notes.md) for
+  harmful changes that pass every intent rule.
 
 ## 6. NetBench scenarios
 

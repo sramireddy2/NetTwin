@@ -35,23 +35,13 @@ async def _converged(executor: DockerExecutor, timeout: float = 60) -> None:
         await asyncio.sleep(2)
 
 
-def _matches(probe: Probe, ok: bool, stdout: str) -> bool:
-    if probe.expect == "fail" and ok:
-        return False
-    if probe.expect == "ok" and not ok and probe.contains is None and probe.absent is None:
-        return False
-    if probe.contains is not None and probe.contains not in stdout:
-        return False
-    return not (probe.absent is not None and probe.absent in stdout)
-
-
 async def _probe_until(app: TwinLab, probe: Probe, timeout: float = 25) -> str:
     deadline = asyncio.get_running_loop().time() + timeout
     last = ""
     while True:
         res = await app.show(probe.node, probe.cmd)
         last = res.stdout + res.stderr
-        if _matches(probe, res.ok, res.stdout):
+        if probe.matches(res.ok, res.stdout):
             return last
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError(f"probe never matched: {probe}\n{last}")
